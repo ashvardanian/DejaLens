@@ -1,29 +1,9 @@
-# USearch + SwiftUI: Dynamic Vector Search on iOS Maps
+#  Swift Semantic Search 🍏
 
-## Overview
+This Swift demo app shows you how to build real-time native AI-powered apps for Apple devices using Unum's Swift libraries.
+Under the hood, it uses [UForm](https://github.com/unum-cloud/uform) to understand and "embed" multimodal data, like images, multilingual texts, and 🔜 videos.
+Once the embeddings are computed, it uses [USearch](https://github.com/unum-cloud/usearch) to provide real-time search over the semantic space.
+That same engine also enables geo-spatial search over the coordinates of the images, and has been to shown to easily scale even to 100M+ entries on an iPhone 🍏
 
-This demo project illustrates how to build a dynamic, real-time search system on iOS using the __[USearch vector-search library](https://github.com/unum-cloud/usearch)__. In this example, we use 2-dimensional vectors—encoded as latitude and longitude—to find the closest Points of Interest (POIs) on a map. The search is based on the Haversine distance metric.
 
-![USearch + SwiftUI Demo](USearch+SwiftUI.gif)
-
-While this demo focuses on 2D vectors for geospatial search, the USearch library is primarily designed for higher-dimensional vectors. Combined with __[UForm AI models](https://github.com/unum-cloud/uform)__, it can power on-device, multi-lingual, and multi-modal __[Semantic Search applications](http://usearch-images.com)__.
-
-![USearch + Images](USearch+Images.gif)
-
-## Usage
-
-```bash
-git clone https://github.com/your-username/SwiftVectorSearch.git
-cd SwiftVectorSearch
-open SwiftVectorSearch.xcodeproj
-```
-
-Requirements:
-
-- iOS 14.0 or later
-- Xcode 12 or later
-- Swift 5.3 or later
-
----
-
-Feel free to adapt this template to suit the specifics of your project better!
+hf_YOUR_TOKEN
