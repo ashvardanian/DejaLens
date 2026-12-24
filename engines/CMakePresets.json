@@ -1,0 +1,31 @@
+{
+    "version": 6,
+    "configurePresets": [
+        {
+            "name": "iphoneos",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "SDK": "${presetName}",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_SYSTEM_NAME": "iOS",
+                "CMAKE_OSX_SYSROOT": "${presetName}",
+                "CMAKE_OSX_ARCHITECTURES": "arm64",
+                "CMAKE_OSX_DEPLOYMENT_TARGET": "26.0"
+            }
+        },
+        {
+            "name": "iphonesimulator",
+            "inherits": "iphoneos",
+            "cacheVariables": {
+                "NUMKONG_TARGET_SME": "0",
+                "NUMKONG_TARGET_SMEF64": "0",
+                "NUMKONG_TARGET_SMEBI32": "0"
+            }
+        }
+    ],
+    "buildPresets": [
+        { "name": "iphoneos", "configurePreset": "iphoneos" },
+        { "name": "iphonesimulator", "configurePreset": "iphonesimulator" }
+    ]
+}
