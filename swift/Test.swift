@@ -3,6 +3,7 @@
 //
 
 import CoreGraphics
+import CoreLocation
 import CoreVideo
 import Foundation
 import Testing
@@ -14,8 +15,14 @@ import USearch
 private func picture(seed: UInt64) -> CGImage {
     var state = seed &* 0x9E37_79B9_7F4A_7C15 | 1
     let context = CGContext(
-        data: nil, width: 240, height: 240, bitsPerComponent: 8, bytesPerRow: 0,
-        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        data: nil,
+        width: 240,
+        height: 240,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+    )!
     for cell in 0 ..< 576 {
         state ^= state << 13
         state ^= state >> 7
@@ -47,6 +54,19 @@ struct SearchEngineTests {
         #expect(try await engine.search("a mug").count >= SearchModel.wantedMatches)
     }
 
+    @Test func aNearbyPhotoOutsideTheBestThirtyIsFound() async throws {
+        let engine = try engine()
+        let keys = (UInt64(0) ..< 48).map { Key($0) }
+        for start in stride(from: 0, to: 48, by: 8) {
+            try await engine.insert((start ..< start + 8).map { (keys[$0], picture(seed: UInt64($0))) })
+        }
+        let best = try await engine.search(picture(seed: 42)).prefix(SearchModel.wantedMatches)
+        let nearby = Set(keys).subtracting(best)
+        #expect(nearby.count == 48 - SearchModel.wantedMatches)
+        #expect(try await Set(engine.search(picture(seed: 42), among: nearby)) == nearby)
+        #expect(try await Set(engine.search("a mug", among: nearby)) == nearby)
+    }
+
     @Test func aReopenedIndexKeepsWhatWasSavedAndLacksTheRest() async throws {
         let photos = (0 ..< 2).map { Photo(id: "\($0)", edited: nil) }
         let interrupted = try engine()
@@ -75,6 +95,37 @@ struct SearchEngineTests {
     }
 }
 
+struct AreaTests {
+    /// Photos taken this many kilometers north of the equator, and one taken nowhere known.
+    private func photos(at kilometers: [Double]) -> [Photo] {
+        let places = kilometers.map { CLLocation(latitude: $0 / 111, longitude: 0) }
+        return (places + [nil]).enumerated().map { Photo(id: "\($0)", edited: nil, location: $1) }
+    }
+
+    private func area(accuracy: Double = 5, _ kilometers: [Double]) -> Area {
+        let here = CLLocation(
+            coordinate: CLLocationCoordinate2D(latitude: 0, longitude: 0),
+            altitude: 0,
+            horizontalAccuracy: accuracy,
+            verticalAccuracy: 0,
+            timestamp: .now
+        )
+        return Area(around: here, among: photos(at: kilometers))
+    }
+
+    @Test func anAreaWidensUntilItHoldsEnoughPhotos() {
+        let close = Array(repeating: 0.1, count: 9)
+        #expect(area(close + [0.2, 1]).radius == Measurement(value: 500, unit: .meters))
+        #expect(area(close + [5, 40]).radius == Measurement(value: 10, unit: .kilometers))
+        #expect(area(close + [5, 40]).photos.count == 10)
+        // Widening past the last photo would only make the area sound less near.
+        #expect(area([0.1, 1]).radius == Measurement(value: 2, unit: .kilometers))
+        #expect(area([60]).photos.isEmpty)
+        // An approximate position may be kilometers off.
+        #expect(area(accuracy: 3000, close + [0.2]).radius == Measurement(value: 10, unit: .kilometers))
+    }
+}
+
 extension SearchEngine {
     /// Keeps every later call waiting until the gate opens.
     fileprivate func block(until gate: DispatchSemaphore, entered: AsyncStream<Void>.Continuation) {
@@ -83,8 +134,9 @@ extension SearchEngine {
     }
 }
 
-/// Photos named "0" to "7" and a stream of frames in place of the camera.
+/// Photos named "0" to "7", the last four taken far from the others, and a stream of frames in place of the camera.
 @MainActor struct HeldFrameTests {
+    private static let places = [CLLocation(latitude: 0, longitude: 0), CLLocation(latitude: 9, longitude: 0)]
     let engine: SearchEngine
     let model: SearchModel
     let gate = DispatchSemaphore(value: 0)
@@ -94,7 +146,7 @@ extension SearchEngine {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         engine = try SearchEngine(checkpoint: SearchModel.checkpoint, directory: directory)
         model = SearchModel(engine: engine)
-        let photos = (0 ..< 8).map { Photo(id: "\($0)", edited: nil) }
+        let photos = (0 ..< 8).map { Photo(id: "\($0)", edited: nil, location: Self.places[$0 / 4]) }
         try await engine.insert(photos.map { ($0.key, picture(seed: UInt64($0.id)!)) })
         await model.index(photos)
         let (model, stream) = (model, frames.stream)
@@ -112,8 +164,12 @@ extension SearchEngine {
         CVPixelBufferCreate(nil, 240, 240, kCVPixelFormatType_32BGRA, nil, &pixels)
         CVPixelBufferLockBaseAddress(pixels!, [])
         CGContext(
-            data: CVPixelBufferGetBaseAddress(pixels!), width: 240, height: 240, bitsPerComponent: 8,
-            bytesPerRow: CVPixelBufferGetBytesPerRow(pixels!), space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            data: CVPixelBufferGetBaseAddress(pixels!),
+            width: 240,
+            height: 240,
+            bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(pixels!),
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         )!.draw(picture(seed: seed), in: CGRect(x: 0, y: 0, width: 240, height: 240))
         CVPixelBufferUnlockBaseAddress(pixels!, [])
@@ -156,5 +212,22 @@ extension SearchEngine {
         await show(3)
         await model.showing?.value
         #expect(model.matches.first?.id == "3")
+    }
+    @Test func aResultForTheOldAreaIsDropped() async throws {
+        model.look(around: Self.places[0])
+        await blockEngine()
+        await show(1)
+        let old = try #require(model.showing)
+        model.look(around: Self.places[1])
+        gate.signal()
+        await old.value
+        #expect(model.matches.isEmpty)
+
+        model.hold()
+        await model.showing?.value
+        #expect(Set(model.matches.map(\.id)) == ["4", "5", "6", "7"])
+        model.look(around: Self.places[0])
+        await model.showing?.value
+        #expect(Set(model.matches.map(\.id)) == ["0", "1", "2", "3"], "The held frame ignored the new area")
     }
 }

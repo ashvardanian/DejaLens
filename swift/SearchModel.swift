@@ -3,6 +3,7 @@
 //
 
 import Accelerate
+import CoreLocation
 import CryptoKit
 import NumKong
 import SwiftUI
@@ -23,6 +24,9 @@ actor SearchEngine {
     /// The longest side of a region handed to the model, which resizes it further to its own grid.
     private static let regionSide = 384
 
+    /// An iPhone has two fast cores, and more threads only burn power waiting for each other.
+    private static let threads = 2
+
     private let model: Model
     private let modelExecutor: UForm.Executor
     private let modelArena: UForm.Arena
@@ -34,9 +38,9 @@ actor SearchEngine {
     /// Opens the index stored under the model's hash, or starts one, so another model never reads its vectors.
     init(checkpoint: URL, directory: URL) throws {
         model = try Model.loadRam(path: checkpoint.path)
-        modelExecutor = try UForm.Executor.forRam()
+        modelExecutor = try UForm.Executor.forRam(threads: Self.threads)
         modelArena = try UForm.Arena(on: modelExecutor)
-        indexExecutor = try USearch.Executor.forRam()
+        indexExecutor = try USearch.Executor.forRam(threads: Self.threads)
         indexArena = try USearch.Arena(on: indexExecutor)
 
         let hash = SHA256.hash(data: try Data(contentsOf: checkpoint, options: .mappedIfSafe))
@@ -45,8 +49,9 @@ actor SearchEngine {
         indexFile = directory.appending(path: "\(name).safegraphs")
         if let saved = try? DenseIndex.loadRam(indexFile.path) {
             index = saved
-        } else {
-            // `maxsim` reads inner products, so every vector is normalized before it is stored or searched.
+        }
+        else {
+            // Inner products compare only directions here, as every vector is normalized before it is stored or searched.
             let dimensions = try model.describe().dimensions
             index = try DenseIndex.initRam(DenseOptions(dimensions: dimensions, metric: .inner, quantization: .bf16))
         }
@@ -54,6 +59,7 @@ actor SearchEngine {
         try indexExecutor.drain(mood: .parked)
     }
 
+    /// Whether the photo is already indexed.
     func contains(_ photo: Photo) throws -> Bool { try index.contains(key: photo.key) }
 
     /// Stores every region of each photo under that photo's key, all of the photos or none.
@@ -72,15 +78,17 @@ actor SearchEngine {
         _ = try FileManager.default.replaceItemAt(indexFile, withItemAt: partial)
     }
 
-    func search(_ text: String) throws -> [Key] {
+    /// Ranks the photos, or only the given ones, by how well they match a phrase.
+    func search(_ text: String, among photos: Set<Key>? = nil) throws -> [Key] {
         defer { park() }
         let encoded = try model.on(modelExecutor).textEncode([text], arena: modelArena)
-        return try closest(to: normalized(encoded.embeddings!))
+        return try closest(to: normalized(encoded.embeddings!), among: photos)
     }
 
-    func search(_ image: CGImage) throws -> [Key] {
+    /// Ranks the photos, or only the given ones, by how well they match a picture.
+    func search(_ image: CGImage, among photos: Set<Key>? = nil) throws -> [Key] {
         defer { park() }
-        return try closest(to: embed([image]))
+        return try closest(to: embed([image]), among: photos)
     }
 
     /// Lets the engines' threads sleep, as otherwise they poll for the next call and drain the battery.
@@ -90,14 +98,26 @@ actor SearchEngine {
     }
 
     /// Ranks each photo once, by the best match between any of its regions and any of the rows.
-    private func closest(to rows: Tensor<Float>) throws -> [Key] {
+    private func closest(to rows: Tensor<Float>, among photos: Set<Key>?) throws -> [Key] {
         // The derived breadth found 24 photos among 10,000, short of a full screen.
-        let config = DenseMaxsimConfig(expansionFactor: 256)
-        let matches = try index.on(indexExecutor).maxsim(
-            RowsView(rows), rowsPerQuery: 1, wanted: 0, arena: indexArena, config: config)
-        var scores: [Key: Distance] = [:]
-        for match in matches.joined() { scores[match.key] = max(scores[match.key] ?? match.distance, match.distance) }
-        return scores.sorted { $0.value > $1.value }.map(\.key)
+        // A walk could end before it reaches the few photos given, so those are found by a scan.
+        let config = DenseSearchConfig(
+            expansionFactor: 256,
+            traversal: photos == nil ? .walk : .scan,
+            predicate: photos.map { photos in .each { photos.contains($0) } }
+        )
+        let matches = try index.on(indexExecutor).search(
+            RowsView(rows),
+            // One photo may take as many places as it has regions.
+            wanted: SearchModel.wantedMatches * 5,
+            arena: indexArena,
+            config: config
+        )
+        var distances: [Key: Distance] = [:]
+        for match in matches.joined() {
+            distances[match.key] = min(distances[match.key] ?? match.distance, match.distance)
+        }
+        return distances.sorted { $0.value < $1.value }.map(\.key)
     }
 
     private func embed(_ images: [CGImage]) throws -> Tensor<Float> {
@@ -105,7 +125,11 @@ actor SearchEngine {
             regions(width: image.width, height: image.height).compactMap { image.cropping(to: $0) }.map(Self.pixels)
         }
         let encoded = try model.on(modelExecutor).imageEncodePixels(
-            crops.map(\.bytes), heights: crops.map(\.height), widths: crops.map(\.width), arena: modelArena)
+            crops.map(\.bytes),
+            heights: crops.map(\.height),
+            widths: crops.map(\.width),
+            arena: modelArena
+        )
         return try normalized(encoded.embeddings!)
     }
 
@@ -124,8 +148,14 @@ actor SearchEngine {
         let width = max(1, Int(Double(image.width) * scale))
         let height = max(1, Int(Double(image.height) * scale))
         let context = CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        )!
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
 
         var bytes = [UInt8](repeating: 0, count: width * height * 3)
@@ -142,6 +172,7 @@ actor SearchEngine {
 /// What the camera sees or holds, the photos closest to it, and how much of the library is searchable.
 @MainActor @Observable
 final class SearchModel {
+    /// The model file, the only setting to change for another model.
     nonisolated static let checkpoint = Bundle.main.url(forResource: "model", withExtension: "safetensors")!
     nonisolated static let wantedMatches = 30
 
@@ -156,9 +187,20 @@ final class SearchModel {
     private(set) var failure: String?
     private(set) var engine: SearchEngine?
     private var photos: [Key: Photo] = [:]
+    /// The one setting that narrows every kind of search; changing it drops results for the old area.
+    private(set) var nearby = Nearby.off {
+        didSet {
+            guard nearby.area != oldValue.area else { return }
+            showing?.cancel()
+            if let held { show(held) }
+        }
+    }
+    /// The phone's last position, kept only in memory while nearby photos are wanted.
+    @ObservationIgnored private var location: CLLocation?
 
     init(engine: SearchEngine? = nil) { self.engine = engine }
 
+    /// Loads the model and the stored index.
     func open() async {
         do {
             engine = try await Task.detached {
@@ -170,7 +212,8 @@ final class SearchModel {
                 try directory.setResourceValues(values)
                 return engine
             }.value
-        } catch { failure = "\(error)" }
+        }
+        catch { failure = "\(error)" }
     }
 
     /// Embeds the photos the index lacks, so an interrupted run resumes where it stopped.
@@ -180,6 +223,7 @@ final class SearchModel {
         let assertion = UIApplication.shared.beginBackgroundTask()
         defer { UIApplication.shared.endBackgroundTask(assertion) }
         photos = Dictionary(library.map { ($0.key, $0) }) { first, _ in first }
+        if let location { look(around: location) }
         do {
             var missing: [Photo] = []
             for photo in library where try await !engine.contains(photo) { missing.append(photo) }
@@ -203,7 +247,8 @@ final class SearchModel {
                 if ProcessInfo.processInfo.isStrained { try? await Task.sleep(for: .seconds(2)) }
             }
             try await engine.save()
-        } catch { failure = "\(error)" }
+        }
+        catch { failure = "\(error)" }
     }
 
     /// Searches by the newest frame, one at a time, but keeps reading frames so the live view never freezes.
@@ -214,8 +259,9 @@ final class SearchModel {
             isPacing = true
             let search = show(image)
             Task {
+                // Three searches a second look live, and more would only heat the phone.
+                try? await Task.sleep(for: ProcessInfo.processInfo.isStrained ? .seconds(2) : .milliseconds(333))
                 await search.value
-                try? await Task.sleep(for: ProcessInfo.processInfo.isStrained ? .seconds(2) : .milliseconds(250))
                 isPacing = false
             }
         }
@@ -223,37 +269,75 @@ final class SearchModel {
         if held == nil { showing?.cancel() }
     }
 
+    /// Keeps the newest frame and compares only that one until it is released.
     func hold() {
         guard let image = newest?.image else { return }
         held = image
         show(image)
     }
 
+    /// Drops the held frame and returns to live matching.
     func release() {
         held = nil
         showing?.cancel()
     }
 
-    func photos(like phrase: String) async -> [Photo] { await closest { try await $0.search(phrase) } ?? [] }
+    /// Switches between all photos and those taken nearby.
+    func toggleNearby() {
+        nearby = nearby == .off ? .locating : .off
+        location = nil
+    }
 
-    func photos(like image: CGImage) async -> [Photo] { await closest { try await $0.search(image) } ?? [] }
+    /// Follows the phone while nearby photos are wanted, asking for permission the first time.
+    func followLocation() async {
+        let session = CLServiceSession(authorization: .whenInUse)
+        defer { session.invalidate() }
+        do {
+            for try await update in CLLocationUpdate.liveUpdates() where nearby != .off {
+                if update.authorizationDenied || update.authorizationDeniedGlobally || update.authorizationRestricted {
+                    nearby = .denied
+                }
+                else if let location = update.location {
+                    look(around: location)
+                }
+            }
+        }
+        catch { if !Task.isCancelled { toggleNearby() } }
+    }
+
+    /// Narrows every search to the photos taken around a position.
+    func look(around location: CLLocation) {
+        self.location = location
+        // Before the library is read, every place would seem to have no photos.
+        guard !photos.isEmpty else { return }
+        nearby = .inside(Area(around: location, among: photos.values))
+    }
+
+    /// The photos closest to a phrase.
+    func photos(like phrase: String) async -> [Photo] { await closest { try await $0.search(phrase, among: $1) } ?? [] }
+
+    /// The photos closest to a picture.
+    func photos(like image: CGImage) async -> [Photo] { await closest { try await $0.search(image, among: $1) } ?? [] }
 
     @discardableResult private func show(_ image: CGImage) -> Task<Void, Never> {
         showing?.cancel()
         let task = Task {
-            guard let photos = await closest({ try await $0.search(image) }), !Task.isCancelled else { return }
+            guard let photos = await closest({ try await $0.search(image, among: $1) }), !Task.isCancelled else {
+                return
+            }
             matches = photos
         }
         showing = task
         return task
     }
 
-    private func closest(_ search: (SearchEngine) async throws -> [Key]) async -> [Photo]? {
+    private func closest(_ search: (SearchEngine, Set<Key>?) async throws -> [Key]) async -> [Photo]? {
         guard let engine else { return nil }
         do {
-            let keys = try await search(engine)
+            let keys = try await search(engine, nearby.area?.photos)
             return Array(keys.lazy.compactMap { self.photos[$0] }.prefix(Self.wantedMatches))
-        } catch {
+        }
+        catch {
             failure = "\(error)"
             return nil
         }

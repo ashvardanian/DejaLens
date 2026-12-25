@@ -13,12 +13,14 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
 
         var errorDescription: String? {
             switch self {
-                case .missing: "This device has no back camera. You can still search with a phrase."
-                case .denied: "Allow camera access in Settings to search by what you see. You can still search with a phrase."
+            case .missing: "This device has no back camera. You can still search with a phrase."
+            case .denied:
+                "Allow camera access in Settings to search by what you see. You can still search with a phrase."
             }
         }
     }
 
+    /// One frame, turned into a picture only when it is needed.
     struct Frame: @unchecked Sendable {
         let pixels: CVPixelBuffer
 
@@ -39,6 +41,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
     private let queue = DispatchQueue(label: "Camera")
     private var newest: AsyncStream<Frame>.Continuation?
 
+    /// Asks for access and prepares the back camera.
     @concurrent static func open() async throws -> Camera {
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
             throw Failure.missing
@@ -67,7 +70,11 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
         }
     }
 
-    func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput buffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
         guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
         newest?.yield(Frame(pixels: pixels))
     }
@@ -95,7 +102,8 @@ struct CameraPreview: UIViewRepresentable {
             rotation.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { rotation, _ in
                 layer.connection?.videoRotationAngle = rotation.videoRotationAngleForHorizonLevelPreview
             },
-            rotation.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.initial, .new]) { [camera] rotation, _ in
+            rotation.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.initial, .new]) {
+                [camera] rotation, _ in
                 let angle = rotation.videoRotationAngleForHorizonLevelCapture
                 camera.output.connection(with: .video)?.videoRotationAngle = angle
             },

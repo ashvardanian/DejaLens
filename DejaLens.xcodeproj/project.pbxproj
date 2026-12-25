@@ -10,6 +10,7 @@
 		A1D0C0032F00000000000001 /* Engines in Frameworks */ = {isa = PBXBuildFile; productRef = A1D0C0022F00000000000001 /* Engines */; };
 		A1D0C0042F00000000000001 /* Camera.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0052F00000000000001 /* Camera.swift */; };
 		A1D0C0062F00000000000001 /* PhotoLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0072F00000000000001 /* PhotoLibrary.swift */; };
+		A1D0C0A82F00000000000001 /* Nearby.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0A92F00000000000001 /* Nearby.swift */; };
 		A1D0C0082F00000000000001 /* model.safetensors in Resources */ = {isa = PBXBuildFile; fileRef = A1D0C0092F00000000000001 /* model.safetensors */; };
 		A1D0C0102F00000000000001 /* Test.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0112F00000000000001 /* Test.swift */; };
 		46B4675E2BD70804009D6420 /* SearchModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46B4675D2BD70804009D6420 /* SearchModel.swift */; };
@@ -32,6 +33,7 @@
 /* Begin PBXFileReference section */
 		A1D0C0052F00000000000001 /* Camera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Camera.swift; sourceTree = "<group>"; };
 		A1D0C0072F00000000000001 /* PhotoLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibrary.swift; sourceTree = "<group>"; };
+		A1D0C0A92F00000000000001 /* Nearby.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Nearby.swift; sourceTree = "<group>"; };
 		A1D0C0092F00000000000001 /* model.safetensors */ = {isa = PBXFileReference; lastKnownFileType = file; path = model.safetensors; sourceTree = "<group>"; };
 		A1D0C0112F00000000000001 /* Test.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Test.swift; sourceTree = "<group>"; };
 		A1D0C0122F00000000000001 /* DejaLensTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DejaLensTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -83,6 +85,7 @@
 				46B4675D2BD70804009D6420 /* SearchModel.swift */,
 				A1D0C0052F00000000000001 /* Camera.swift */,
 				A1D0C0072F00000000000001 /* PhotoLibrary.swift */,
+				A1D0C0A92F00000000000001 /* Nearby.swift */,
 				A1D0C0112F00000000000001 /* Test.swift */,
 				A208E9DB2BCB3A20005F91B5 /* App.swift */,
 				A208E9DF2BCB3A21005F91B5 /* Assets.xcassets */,
@@ -204,6 +207,7 @@
 				46B4675E2BD70804009D6420 /* SearchModel.swift in Sources */,
 				A1D0C0042F00000000000001 /* Camera.swift in Sources */,
 				A1D0C0062F00000000000001 /* PhotoLibrary.swift in Sources */,
+				A1D0C0A82F00000000000001 /* Nearby.swift in Sources */,
 				A208E9DC2BCB3A20005F91B5 /* App.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

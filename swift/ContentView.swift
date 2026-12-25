@@ -28,9 +28,9 @@ struct ContentView: View {
 
     private var photos: [Photo] {
         switch subject {
-            case .camera: searchModel.matches
-            case .phrase: phrase.isEmpty ? library.photos : found
-            case .photo: found
+        case .camera: searchModel.matches
+        case .phrase: phrase.isEmpty ? library.photos : found
+        case .photo: found
         }
     }
 
@@ -69,33 +69,38 @@ struct ContentView: View {
 
     @ViewBuilder private func subjectView(side: CGFloat) -> some View {
         switch subject {
-            case .camera:
-                CameraView(side: side, isRunning: isReady && shown == nil)
-            case .phrase:
-                TextField("Search with a phrase", text: $phrase)
-                    .multilineTextAlignment(.center)
-                    .padding()
-                    .task(id: Work(input: phrase, isReady: isReady)) {
-                        try? await Task.sleep(for: .milliseconds(100))
-                        guard isReady, !phrase.isEmpty, !Task.isCancelled else { return }
-                        let photos = await searchModel.photos(like: phrase)
-                        if !Task.isCancelled { found = photos }
-                    }
-            case .photo(let photo):
-                PhotoView(photo: photo, side: 768)
-                    .frame(width: side, height: side)
-                    .task(id: Work(input: photo, isReady: isReady)) {
-                        guard isReady, let image = await PhotoLibrary.image(of: photo, side: 768) else { return }
-                        let photos = await searchModel.photos(like: image)
-                        if !Task.isCancelled { found = photos }
-                    }
+        case .camera:
+            CameraView(side: side, isRunning: isReady && shown == nil)
+        case .phrase:
+            TextField("Search with a phrase", text: $phrase)
+                .multilineTextAlignment(.center)
+                .padding()
+                .task(id: Work(input: phrase, isReady: isReady)) {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard isReady, !phrase.isEmpty, !Task.isCancelled else { return }
+                    let photos = await searchModel.photos(like: phrase)
+                    if !Task.isCancelled { found = photos }
+                }
+        case .photo(let photo):
+            PhotoView(photo: photo, side: 768)
+                .frame(width: side, height: side)
+                .task(id: Work(input: photo, isReady: isReady)) {
+                    guard isReady, let image = await PhotoLibrary.image(of: photo, side: 768) else { return }
+                    let photos = await searchModel.photos(like: image)
+                    if !Task.isCancelled { found = photos }
+                }
         }
     }
 
     @ViewBuilder private var photosView: some View {
         if let failure = searchModel.failure {
-            ContentUnavailableView("Search is unavailable", systemImage: "exclamationmark.triangle", description: Text(failure))
-        } else if library.access == .denied || library.access == .restricted {
+            ContentUnavailableView(
+                "Search is unavailable",
+                systemImage: "exclamationmark.triangle",
+                description: Text(failure)
+            )
+        }
+        else if library.access == .denied || library.access == .restricted {
             ContentUnavailableView {
                 Label("No access to photos", systemImage: "photo.badge.exclamationmark")
             } description: {
@@ -103,13 +108,18 @@ struct ContentView: View {
             } actions: {
                 Link("Open Settings", destination: URL(string: UIApplication.openSettingsURLString)!)
             }
-        } else {
+        }
+        else {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 0)], spacing: 0) {
                     ForEach(photos) { photo in
-                        Button { shown = photo } label: { PhotoView(photo: photo, side: 384).aspectRatio(1, contentMode: .fit) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Photo")
+                        Button {
+                            shown = photo
+                        } label: {
+                            PhotoView(photo: photo, side: 384).aspectRatio(1, contentMode: .fit)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Photo")
                     }
                 }
             }
@@ -126,7 +136,8 @@ struct ContentView: View {
         ToolbarItem(placement: .topBarTrailing) {
             if subject == .camera {
                 Button("Search with a phrase", systemImage: "magnifyingglass") { subject = .phrase }
-            } else {
+            }
+            else {
                 Button("Return to the camera", systemImage: "viewfinder") { subject = .camera }
             }
         }
@@ -170,13 +181,16 @@ private struct CameraView: View {
             do {
                 if camera == nil { camera = try await Camera.open() }
                 if let camera { await searchModel.follow(camera.frames()) }
-            } catch { failure = error.localizedDescription }
+            }
+            catch { failure = error.localizedDescription }
         }
     }
 
     @ViewBuilder private var controls: some View {
         if let held = searchModel.held {
-            Button { withAnimation(animation) { searchModel.release() } } label: {
+            Button {
+                withAnimation(animation) { searchModel.release() }
+            } label: {
                 Color.clear.overlay { Image(decorative: held, scale: 1).resizable().scaledToFill() }
             }
             .buttonStyle(.plain)
@@ -186,7 +200,9 @@ private struct CameraView: View {
             // A view being removed otherwise sinks behind the live view.
             .zIndex(1)
         }
-        Button { withAnimation(animation) { searchModel.hold() } } label: {
+        Button {
+            withAnimation(animation) { searchModel.hold() }
+        } label: {
             Image(systemName: "pin.fill")
                 .font(.title2)
                 .frame(width: HeldFrameTransition.bubble, height: HeldFrameTransition.bubble)

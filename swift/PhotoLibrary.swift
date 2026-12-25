@@ -2,21 +2,29 @@
 // Copyright (c) Ash Vardanian
 //
 
+import CoreLocation
 import CryptoKit
 import PhotosUI
 import SwiftUI
 import USearch
 
+/// One photo in the library and the key its vectors are stored under.
 struct Photo: Identifiable, Hashable, Sendable {
     let id: String
     let key: Key
+    /// Where it was taken, if the camera knew.
+    let location: CLLocation?
 
     /// Derives the key from the identifier and the edit date, so an edited photo is embedded again.
-    init(id: String, edited: Date?) {
+    init(id: String, edited: Date?, location: CLLocation? = nil) {
         self.id = id
+        self.location = location
         let digest = SHA256.hash(data: Data("\(id) \(edited?.timeIntervalSince1970 ?? 0)".utf8))
         key = try! Key(bytes: Array(digest.prefix(16)))
     }
+
+    static func == (left: Photo, right: Photo) -> Bool { left.key == right.key }
+    func hash(into hasher: inout Hasher) { hasher.combine(key) }
 }
 
 /// Lists the photos the app may read, newest first, and follows their changes.
@@ -25,6 +33,7 @@ final class PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver {
     private(set) var access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     private(set) var photos: [Photo] = []
 
+    /// Asks for access and lists the photos it allows.
     func open() async {
         access = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard access == .authorized || access == .limited else { return }
@@ -48,7 +57,9 @@ final class PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver {
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         var photos: [Photo] = []
         PHAsset.fetchAssets(with: .image, options: options).enumerateObjects { asset, _, _ in
-            photos.append(Photo(id: asset.localIdentifier, edited: asset.modificationDate))
+            photos.append(
+                Photo(id: asset.localIdentifier, edited: asset.modificationDate, location: asset.location)
+            )
         }
         return photos
     }
@@ -65,7 +76,10 @@ final class PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver {
             options.isNetworkAccessAllowed = false
             let image = await withCheckedContinuation { continuation in
                 PHImageManager.default().requestImage(
-                    for: asset, targetSize: CGSize(width: side, height: side), contentMode: .aspectFill, options: options
+                    for: asset,
+                    targetSize: CGSize(width: side, height: side),
+                    contentMode: .aspectFill,
+                    options: options
                 ) { image, _ in continuation.resume(returning: image) }
             }
             if let image { return image.cgImage }
