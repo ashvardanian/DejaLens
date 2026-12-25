@@ -4,7 +4,7 @@
  *  @date December 24, 2026
  *  @brief The back camera, as a live view on the screen and a stream of frames in memory.
  *
- *   - `open` fails with a message for the user if access is denied or there is no back camera.
+ *   - `open` answers with a message for the user if access is denied or there is no back camera.
  *   - `surface` is where CameraX draws the live view, and no frame passes through the app for
  *     that.
  *   - `frames` are upright square pictures for the search. They are cut on a background thread,
@@ -15,6 +15,8 @@
  */
 
 package com.ashvardanian.dejalens
+
+import java.util.Date
 
 import android.Manifest.permission.CAMERA
 import android.content.Context
@@ -41,10 +43,20 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 
+/** A camera frame and the time it was taken, kept only in memory. */
+data class Exposure(val image: Bitmap, val date: Date)
+
+/** The camera, or why there is none. */
+sealed interface CameraState {
+    data object Opening : CameraState
+
+    data class Open(val camera: Camera) : CameraState
+
+    data class Failed(val message: String) : CameraState
+}
+
 /** The back camera, which hands over its newest frame from memory and never writes one to disk. */
 class Camera private constructor(private val provider: ProcessCameraProvider) {
-    class Failure(override val message: String) : Exception()
-
     /** Where the live view draws, once the camera asks for it. */
     var surface by mutableStateOf<SurfaceRequest?>(null)
         private set
@@ -84,17 +96,17 @@ class Camera private constructor(private val provider: ProcessCameraProvider) {
     }
 
     companion object {
-        suspend fun open(context: Context): Camera {
+        suspend fun open(context: Context): CameraState {
             if (context.checkSelfPermission(CAMERA) != PERMISSION_GRANTED) {
-                throw Failure(
+                return CameraState.Failed(
                     "Allow camera access in Settings to search by what you see. You can still search with a phrase.",
                 )
             }
             val provider = ProcessCameraProvider.awaitInstance(context)
             if (!provider.hasCamera(DEFAULT_BACK_CAMERA)) {
-                throw Failure("This device has no back camera. You can still search with a phrase.")
+                return CameraState.Failed("This device has no back camera. You can still search with a phrase.")
             }
-            return Camera(provider)
+            return CameraState.Open(Camera(provider))
         }
     }
 }

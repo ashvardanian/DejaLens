@@ -4,9 +4,9 @@
  *  @date December 24, 2026
  *  @brief Switches between the screens, and holds what they share.
  *
- *  `LiveView` and `SearchView` take turns under one large photo. The phrase, the photos found and
- *  the subject of the search are kept here, so they survive the switch, while the camera belongs
- *  to `LiveView` and stops with it.
+ *  `ContentState` owns what is on the screen and is the only one to change it. `LiveView` and
+ *  `SearchView` take turns under one large photo, draw that state, and call its verbs. The camera
+ *  belongs to `LiveView` and stops with it, and also while anything covers the screen.
  *
  *  Indexing and following the photo library run only while the app is in front, and start over
  *  when it returns. A new letter or subject cancels the search before it.
@@ -17,11 +17,7 @@
 
 package com.ashvardanian.dejalens
 
-import java.util.Date
-
 import android.Manifest.permission.CAMERA
-import android.Manifest.permission.READ_MEDIA_IMAGES
-import android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -56,15 +52,15 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,6 +93,7 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -104,182 +101,160 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
-val Midnight = Color(0xFF0C1325)
-private val Cobalt = Color(0xFF304EDC)
-val Marigold = Color(0xFFFFC443)
-val Paper = Color(0xFFFFFBF0)
+object Palette {
+    val Midnight = Color(0xFF0C1325)
+    val Cobalt = Color(0xFF304EDC)
+    val Marigold = Color(0xFFFFC443)
+    val Ivory = Color(0xFFFFFBF0)
+    val Vermilion = Color(0xFFFF5429)
 
-private val Poppins = FontFamily(Font(R.font.poppins_semibold, FontWeight.SemiBold))
-private val Plain =
-    TextStyle(
-        Color.White,
-        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+    /** Laid over the camera, the art and the search header, to keep text on them readable. */
+    val CameraShades = listOf(Color(0xD9061230), Color(0x00061230))
+    val ArtShades = listOf(Color(0x520326A5), Color(0x00102ABB))
+    val HeaderShades = listOf(Color(0x3D1439D3), Color(0x141E3CD4))
+    val PrintShadow = Color(0x66061A22)
+    val MarkShadow = Color(0x5904061D)
+}
+
+object Styles {
+    private val Plain =
+        TextStyle(
+            Color.White,
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+        )
+    val Title = Plain.copy(
+        fontSize = 25.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily(Font(R.font.poppins_semibold, FontWeight.SemiBold)),
+        letterSpacing = (-1.55).sp,
+        lineHeight = 32.sp,
     )
-val Title = Plain.copy(
-    fontSize = 25.sp,
-    fontWeight = FontWeight.SemiBold,
-    fontFamily = Poppins,
-    letterSpacing = (-1.55).sp,
-    lineHeight = 32.sp,
-)
-val Phrase = Title.copy(fontSize = 33.sp, letterSpacing = (-1.65).sp, lineHeight = 42.sp)
-val Heading =
-    Plain.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp, lineHeight = 24.sp)
-val Label =
-    Plain.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.25.sp, lineHeight = 16.sp)
-val Body =
-    Plain.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp, lineHeight = 18.sp)
+    val Phrase = Title.copy(fontSize = 33.sp, letterSpacing = (-1.65).sp, lineHeight = 42.sp)
+    val Hint = Phrase.copy(Color(0x99FFFFFF))
+    val Heading =
+        Plain.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp, lineHeight = 24.sp)
+    val Count = Heading.copy(fontSize = 18.sp)
+    val Action = Heading.copy(fontSize = 17.sp, letterSpacing = (-0.3).sp)
+    val Label =
+        Plain.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.25.sp, lineHeight = 16.sp)
+    val Body =
+        Plain.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp, lineHeight = 18.sp)
+    val Notice = Body.copy(textAlign = TextAlign.Center)
+    val Progress = Body.copy(fontSize = 12.sp, lineHeight = 16.sp, fontFeatureSettings = "tnum")
+    val PrintLabel = Label.copy(Palette.Midnight, fontSize = 11.sp)
+    val PrintTime = Body.copy(Palette.Midnight, fontWeight = FontWeight.SemiBold)
+}
 
 /** How long one screen takes to replace another, in milliseconds. */
 private const val SCREEN_FADE = 220
 
-/** What the grid of photos is compared with. */
-private sealed interface Subject {
-    data object Camera : Subject
+sealed interface Screen {
+    data object Live : Screen
 
-    data object Phrase : Subject
+    data class Search(val subject: Subject) : Screen
+}
 
-    data class Similar(val photo: Photo) : Subject
+/** What lies over the screen. The camera runs only under nothing. */
+sealed interface Cover {
+    /** The system's question whether the app may use the camera and the photos. */
+    data object AccessQuestion : Cover
+
+    data object Nothing : Cover
+
+    data class LargePhoto(val photo: Photo) : Cover
+}
+
+/** What is on the screen, and the verbs that change it. */
+class ContentState(val library: PhotoLibrary, val searchModel: SearchModel) {
+    var screen by mutableStateOf<Screen>(Screen.Live)
+        private set
+    var cover by mutableStateOf<Cover>(Cover.AccessQuestion)
+        private set
+
+    /** The photos closest to the subject of the last search. */
+    var found by mutableStateOf(emptyList<Photo>())
+        private set
+
+    /** Outlives the search screen, so coming back to it shows the same text. */
+    private val phrase = Subject.Phrase(TextFieldState())
+
+    fun openSearch() {
+        screen = Screen.Search(phrase)
+    }
+
+    /** Leaves a held frame in place. */
+    fun closeSearch() {
+        screen = Screen.Live
+    }
+
+    fun returnToCamera() {
+        searchModel.release()
+        closeSearch()
+    }
+
+    fun open(photo: Photo) {
+        cover = Cover.LargePhoto(photo)
+    }
+
+    /** Shows the screen again, once the photo is closed or the question answered. */
+    fun uncover() {
+        cover = Cover.Nothing
+    }
+
+    fun findSimilar(photo: Photo) {
+        screen = Screen.Search(Subject.Similar(photo))
+        uncover()
+    }
+
+    fun canGoBack() = cover is Cover.LargePhoto || screen is Screen.Search || searchModel.compared is Compared.Held
+
+    fun goBack() = when {
+        cover is Cover.LargePhoto -> uncover()
+        screen is Screen.Search -> closeSearch()
+        else -> searchModel.release()
+    }
+
+    /** Lists the photos and indexes them after every change, until cancelled. */
+    suspend fun index() = coroutineScope {
+        launch { library.follow() }
+        snapshotFlow { library.photos }.collectLatest(searchModel::index)
+    }
+
+    /** Keeps the found photos up to date with the subject and the text, until cancelled. */
+    suspend fun search() = snapshotFlow { (screen as? Screen.Search)?.subject to phrase.typed.text.toString() }
+        .collectLatest { (subject) -> if (subject != null) searchModel.photos(subject)?.let { found = it } }
 }
 
 /** The whole screen: the camera or a search, and one large photo over either. */
 @Composable
-fun ContentView(searchModel: SearchModel, library: PhotoLibrary) {
-    var subject by remember { mutableStateOf<Subject>(Subject.Camera) }
-    val typed = rememberTextFieldState()
-    val phrase = typed.text.toString()
-    var found by remember { mutableStateOf(emptyList<Photo>()) }
-    var shown by remember { mutableStateOf<Photo?>(null) }
-    var answers by remember { mutableStateOf<Map<String, Boolean>?>(null) }
-    val requestAccess = rememberLauncherForActivityResult(RequestMultiplePermissions()) { answers = it }
-    val photoPermissions = arrayOf(READ_MEDIA_IMAGES, READ_MEDIA_VISUAL_USER_SELECTED)
-    val heldAt = remember(searchModel.held) { Date() }
-
+fun ContentView(state: ContentState) {
+    val requestAccess = rememberLauncherForActivityResult(RequestMultiplePermissions()) { state.uncover() }
     LaunchedEffect(Unit) {
         // Asking again for a limited access would open the system's picker on every launch.
-        val isMissingPhotos = library.access == PhotoLibrary.Access.Denied
-        requestAccess.launch(if (isMissingPhotos) arrayOf(CAMERA, *photoPermissions) else arrayOf(CAMERA))
+        val isMissingPhotos = state.library.access == PhotoLibrary.Access.Denied
+        requestAccess.launch(if (isMissingPhotos) arrayOf(CAMERA, *PhotoLibrary.Permissions) else arrayOf(CAMERA))
     }
-    ResumedEffect(library) { library.follow() }
-    ResumedEffect(library.photos) {
-        searchModel.index(library.photos) { library.image(it, PhotoLibrary.SEARCHED_SIDE) }
-    }
-    LaunchedEffect(subject, phrase) {
-        when (val current = subject) {
-            Subject.Camera -> {}
+    ResumedEffect(state) { state.index() }
+    LaunchedEffect(state) { state.search() }
+    BackHandler(enabled = state.canGoBack()) { state.goBack() }
 
-            Subject.Phrase -> if (phrase.isNotEmpty()) {
-                // Every letter starts this over, so a phrase typed quickly is searched once.
-                delay(100)
-                found = searchModel.photos(phrase)
-            }
-
-            is Subject.Similar -> {
-                val image = library.image(current.photo, PhotoLibrary.SEARCHED_SIDE)
-                if (image != null) found = searchModel.photos(image)
-            }
-        }
-    }
-    BackHandler(enabled = subject == Subject.Camera && searchModel.held != null) { searchModel.release() }
-    BackHandler(enabled = subject != Subject.Camera) { subject = Subject.Camera }
-
-    Box(Modifier.fillMaxSize().background(Midnight)) {
+    Box(Modifier.fillMaxSize().background(Palette.Midnight)) {
         Crossfade(
-            subject,
-            if (shown == null) Modifier else Modifier.clearAndSetSemantics {},
+            state.screen,
+            if (state.cover is Cover.LargePhoto) Modifier.clearAndSetSemantics {} else Modifier,
             tween(SCREEN_FADE, easing = EaseOut),
-        ) { current ->
-            if (current == Subject.Camera) {
-                LiveView(
-                    searchModel,
-                    library,
-                    heldAt,
-                    if (answers != null && shown == null) CameraPower.On else CameraPower.Off,
-                    onSearch = { subject = Subject.Phrase },
-                    onOpen = { shown = it },
-                )
-            } else {
-                SearchView(
-                    searchModel,
-                    library,
-                    typed.takeIf { current == Subject.Phrase },
-                    found,
-                    onChoosePhotos = { requestAccess.launch(photoPermissions) },
-                    onClose = { subject = Subject.Camera },
-                    onReturnToCamera = {
-                        searchModel.release()
-                        subject = Subject.Camera
-                    },
-                    onOpen = { shown = it },
-                )
+        ) { screen ->
+            when (screen) {
+                Screen.Live -> LiveView(state)
+                is Screen.Search -> SearchView(state, screen.subject)
             }
         }
-        Crossfade(shown, animationSpec = tween(SCREEN_FADE, easing = EaseOut)) { photo ->
-            if (photo != null) {
-                LargePhotoView(library, photo, onClose = { shown = null }) {
-                    subject = Subject.Similar(photo)
-                    shown = null
-                }
-            }
-        }
-    }
-}
-
-/** The heading and the photos, or the reason there are none. */
-@Composable
-fun Results(
-    searchModel: SearchModel,
-    library: PhotoLibrary,
-    title: String,
-    modifier: Modifier,
-    headingStart: Dp,
-    failure: String?,
-    trailing: @Composable () -> Unit,
-    grid: @Composable () -> Unit,
-) {
-    val context = LocalContext.current
-    val (heading, reason) = when {
-        failure != null -> "Search is unavailable" to failure
-
-        library.access == PhotoLibrary.Access.Denied -> {
-            "No access to photos" to "Allow access in Settings to search your photos. They never leave this phone."
-        }
-
-        else -> title to null
-    }
-    Box {
-        Row(
-            Modifier.heightIn(min = 52.dp).padding(start = headingStart),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BasicText(heading, Modifier.weight(1f), Heading)
-            trailing()
-        }
-        val count = searchModel.indexedCount
-        val total = library.photos.size
-        if (searchModel.failure == null && count < total) {
-            val progress = Body.copy(fontSize = 12.sp, lineHeight = 16.sp, fontFeatureSettings = "tnum")
-            BasicText(
-                "Indexed $count of $total photos",
-                Modifier.align(Alignment.BottomStart).padding(start = headingStart),
-                progress,
-            )
-        }
-    }
-    Box(modifier.padding(start = 14.dp, top = 2.dp, end = 14.dp)) {
-        if (reason == null) {
-            grid()
-        } else {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                BasicText(reason, Modifier.padding(start = headingStart - 14.dp), Body)
-                if (failure == null) {
-                    val application = Uri.fromParts("package", context.packageName, null)
-                    val settings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, application)
-                    Action("Open Settings", onClick = { context.startActivity(settings) })
-                }
-            }
+        Crossfade(state.cover, animationSpec = tween(SCREEN_FADE, easing = EaseOut)) { cover ->
+            if (cover is Cover.LargePhoto) LargePhotoView(state, cover.photo)
         }
     }
 }
@@ -287,37 +262,101 @@ fun Results(
 /** How the photos of a grid reach their new places. */
 enum class Movement { Animated, Instant }
 
+/** The photos of one screen under their title, or the failure to find them. */
+data class Results(
+    val title: String,
+    val photos: List<Photo>,
+    val failure: String?,
+    val movement: Movement = Movement.Animated,
+)
+
+/** The narrowest tile with its exact height, the gap between the rows, and where the heading starts. */
+enum class ResultsLayout(val tile: DpSize, val rowGap: Dp, val headingStart: Dp) {
+    Live(DpSize(72.dp, 82.dp), rowGap = 5.dp, headingStart = 16.dp),
+    Search(DpSize(100.dp, 160.dp), rowGap = 6.dp, headingStart = 14.dp),
+}
+
+/** The heading and the photos, or the reason there are none. */
 @Composable
-fun PhotoGrid(
-    library: PhotoLibrary,
-    photos: List<Photo>,
-    minimumWidth: Dp,
-    rowHeight: Dp,
-    rowGap: Dp,
-    movement: Movement,
-    onOpen: (Photo) -> Unit,
+fun ResultsView(
+    state: ContentState,
+    results: Results,
+    layout: ResultsLayout,
+    modifier: Modifier,
+    trailing: @Composable () -> Unit,
 ) {
+    val isDenied = state.library.access == PhotoLibrary.Access.Denied
+    val heading = when {
+        results.failure != null -> "Search is unavailable"
+        isDenied -> "No access to photos"
+        else -> results.title
+    }
+    Box {
+        Row(
+            Modifier.heightIn(min = 52.dp).padding(start = layout.headingStart),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(heading, Modifier.weight(1f), Styles.Heading)
+            trailing()
+        }
+        val count = state.searchModel.indexedCount
+        val total = state.library.photos.size
+        if (state.searchModel.failure == null && count < total) {
+            BasicText(
+                "Indexed $count of $total photos",
+                Modifier.align(Alignment.BottomStart).padding(start = layout.headingStart),
+                Styles.Progress,
+            )
+        }
+    }
+    Box(modifier.padding(start = 14.dp, top = 2.dp, end = 14.dp)) {
+        when {
+            results.failure != null -> Notice(results.failure, layout)
+
+            isDenied -> {
+                Notice("Allow access in Settings to search your photos. They never leave this phone.", layout) {
+                    val context = LocalContext.current
+                    val application = Uri.fromParts("package", context.packageName, null)
+                    val settings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, application)
+                    Action("Open Settings", onClick = { context.startActivity(settings) })
+                }
+            }
+
+            else -> PhotoGrid(state, results, layout)
+        }
+    }
+}
+
+@Composable
+private fun Notice(reason: String, layout: ResultsLayout, action: @Composable () -> Unit = {}) =
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        BasicText(reason, Modifier.padding(start = layout.headingStart - 14.dp), Styles.Body)
+        action()
+    }
+
+@Composable
+private fun PhotoGrid(state: ContentState, results: Results, layout: ResultsLayout) {
     val grid = rememberLazyGridState()
     val focusManager = LocalFocusManager.current
     LaunchedEffect(grid.isScrollInProgress) { if (grid.isScrollInProgress) focusManager.clearFocus() }
     LazyVerticalGrid(
-        GridCells.Adaptive(minimumWidth),
+        GridCells.Adaptive(layout.tile.width),
         state = grid,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(rowGap),
+        verticalArrangement = Arrangement.spacedBy(layout.rowGap),
     ) {
-        items(photos, key = { it.id }) { photo ->
-            val image by library.picture(photo, PhotoLibrary.THUMBNAIL_SIDE)
+        items(results.photos, key = { it.id }) { photo ->
+            val image by state.library.picture(photo, PictureSize.Thumbnail)
             Box(
                 Modifier.then(
-                    when (movement) {
+                    when (results.movement) {
                         Movement.Animated -> Modifier.animateItem(tween(), tween(), tween())
                         Movement.Instant -> Modifier
                     },
                 )
                     .fillMaxWidth()
-                    .height(rowHeight)
-                    .clickable(role = Role.Button) { onOpen(photo) }
+                    .height(layout.tile.height)
+                    .clickable(role = Role.Button) { state.open(photo) }
                     .semantics { contentDescription = "Photo" },
             ) {
                 image?.let {
@@ -333,7 +372,7 @@ enum class ButtonState { Disabled, Ready, Waiting }
 
 /** The button with the mark between two focus scales, and what it does below. */
 @Composable
-fun Controls(
+fun ShutterRow(
     label: String,
     modifier: Modifier = Modifier,
     state: ButtonState = ButtonState.Ready,
@@ -347,7 +386,7 @@ fun Controls(
         .padding(bottom = 16.dp),
     Alignment.TopCenter,
 ) {
-    val color = if (state == ButtonState.Waiting) Color.White else Marigold
+    val color = if (state == ButtonState.Waiting) Color.White else Palette.Marigold
     Column(
         modifier.graphicsLayer { alpha = if (state == ButtonState.Disabled) 0.4f else 1f }
             .clickable(null, null, enabled = state != ButtonState.Disabled, role = Role.Button, onClick = onClick),
@@ -359,43 +398,40 @@ fun Controls(
                 painterResource(R.drawable.mark),
                 contentDescription = null,
                 Modifier.size(66.dp)
-                    .dropShadow(CircleShape, Shadow(2.3.dp, Color(0x5904061D), offset = DpOffset(0.dp, 2.3.dp)))
+                    .dropShadow(CircleShape, Shadow(2.3.dp, Palette.MarkShadow, offset = DpOffset(0.dp, 2.3.dp)))
                     .clip(CircleShape),
             )
             badge?.let {
                 Box(
                     Modifier.align(Alignment.BottomEnd).padding(5.dp).size(28.dp).background(color, CircleShape),
                     Alignment.Center,
-                ) { Symbol(it, 18.dp, color = Midnight) }
+                ) { Symbol(it, 18.dp, color = Palette.Midnight) }
             }
         }
-        BasicText(label, Modifier.padding(top = 8.dp), Body.centered())
+        BasicText(label, Modifier.padding(top = 8.dp), Styles.Notice)
     }
 }
 
 /** One photo to show to someone, with the search for similar ones a tap away. */
 @Composable
-private fun LargePhotoView(library: PhotoLibrary, photo: Photo, onClose: () -> Unit, onFindSimilar: () -> Unit) {
-    BackHandler(onBack = onClose)
-    Column(
-        Modifier.fillMaxSize()
-            .background(Midnight)
-            // Touches between the controls would otherwise reach the grid underneath.
-            .clickable(interactionSource = null, indication = null) {}
-            .windowInsetsPadding(WindowInsets.safeDrawing),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Close(Modifier.align(Alignment.End), onClose)
-        val image by library.picture(photo, PhotoLibrary.LARGE_SIDE)
-        Box(Modifier.weight(1f).fillMaxWidth().padding(14.dp)) {
-            image?.let { Image(it.asImageBitmap(), contentDescription = "Photo", Modifier.fillMaxSize()) }
-        }
-        Action("Find similar photos", onFindSimilar, symbol = R.drawable.search)
+private fun LargePhotoView(state: ContentState, photo: Photo) = Column(
+    Modifier.fillMaxSize()
+        .background(Palette.Midnight)
+        // Touches between the controls would otherwise reach the grid underneath.
+        .clickable(interactionSource = null, indication = null) {}
+        .windowInsetsPadding(WindowInsets.safeDrawing),
+    horizontalAlignment = Alignment.CenterHorizontally,
+) {
+    CloseButton(Modifier.align(Alignment.End), state::uncover)
+    val image by state.library.picture(photo, PictureSize.Large)
+    Box(Modifier.weight(1f).fillMaxWidth().padding(14.dp)) {
+        image?.let { Image(it.asImageBitmap(), contentDescription = "Photo", Modifier.fillMaxSize()) }
     }
+    Action("Find similar photos", onClick = { state.findSimilar(photo) }, symbol = R.drawable.search)
 }
 
 @Composable
-fun Close(modifier: Modifier, onClick: () -> Unit) = Box(
+fun CloseButton(modifier: Modifier, onClick: () -> Unit) = Box(
     modifier.padding(end = 15.dp).size(44.dp).clickable(role = Role.Button, onClick = onClick),
     Alignment.Center,
 ) { Symbol(R.drawable.close, 27.dp, description = "Close") }
@@ -408,7 +444,7 @@ fun Action(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, sy
     verticalAlignment = Alignment.CenterVertically,
 ) {
     symbol?.let { Symbol(it, 22.dp, Modifier.padding(end = 7.dp)) }
-    BasicText(label, style = Heading.copy(fontSize = 17.sp, letterSpacing = (-0.3).sp))
+    BasicText(label, style = Styles.Action)
 }
 
 @Composable
@@ -420,15 +456,13 @@ fun Symbol(
     description: String? = null,
 ) = Image(painterResource(symbol), description, modifier.size(size), colorFilter = ColorFilter.tint(color))
 
-fun TextStyle.centered() = copy(textAlign = TextAlign.Center)
-
-fun fade(top: Color, bottom: Color, from: Float = 0f, to: Float = Float.POSITIVE_INFINITY) =
-    Brush.verticalGradient(listOf(top, bottom), from, to)
+fun fade(shades: List<Color>, from: Float = 0f, to: Float = Float.POSITIVE_INFINITY) =
+    Brush.verticalGradient(shades, from, to)
 
 /** Ararat in cobalt, keeping its place in a drawing of the given size. */
 fun DrawScope.drawArarat(image: ImageBitmap, drawing: Size, corner: DpOffset, side: Dp, opacity: Float) {
     val scale = maxOf(size.width / drawing.width.dp.toPx(), size.height / drawing.height.dp.toPx())
-    drawRect(Cobalt)
+    drawRect(Palette.Cobalt)
     drawImage(
         image,
         dstOffset = IntOffset((corner.x.toPx() * scale).toInt(), (corner.y.toPx() * scale).toInt()),
@@ -441,7 +475,7 @@ fun DrawScope.drawArarat(image: ImageBitmap, drawing: Size, corner: DpOffset, si
 private fun DrawScope.drawFocusScales() {
     for (index in 0..11) {
         val tick = Size(1.2.dp.toPx(), if (index % 4 == 0) 14.dp.toPx() else 6.dp.toPx())
-        val color = if (index == 0) Marigold.copy(alpha = 0.95f) else Color(0x59FFFFFF)
+        val color = if (index == 0) Palette.Marigold.copy(alpha = 0.95f) else Color(0x59FFFFFF)
         for (direction in listOf(-1, 1)) {
             val middle = Offset(center.x + direction * (68.6 + 9 * index).dp.toPx(), 45.dp.toPx())
             drawRect(color, middle - Offset(tick.width / 2, tick.height / 2), tick)
@@ -451,9 +485,12 @@ private fun DrawScope.drawFocusScales() {
 
 /** The thumbnail if it was read lately, until the picture itself is read. */
 @Composable
-private fun PhotoLibrary.picture(photo: Photo, side: Int) = produceState(thumbnail(photo), photo, side) {
-    if (side == PhotoLibrary.THUMBNAIL_SIDE) loadThumbnails(listOf(photo))
-    value = (if (side == PhotoLibrary.THUMBNAIL_SIDE) thumbnail(photo) else image(photo, side)) ?: value
+private fun PhotoLibrary.picture(photo: Photo, size: PictureSize) = produceState(thumbnail(photo), photo, size) {
+    val image = when (size) {
+        PictureSize.Thumbnail -> loadThumbnails(listOf(photo)).let { thumbnail(photo) }
+        else -> image(photo, size)
+    }
+    value = image ?: value
 }
 
 /** Works while the app is in front, and starts over when the key changes. */

@@ -185,7 +185,7 @@
 			);
 			mainGroup = A208E9CF2BCB3A20005F91B5;
 			packageReferences = (
-				A1D0C0012F00000000000001 /* XCLocalSwiftPackageReference "engines" */,
+				A1D0C0012F00000000000001 /* XCLocalSwiftPackageReference "engines/package" */,
 			);
 			productRefGroup = A208E9D92BCB3A20005F91B5 /* Products */;
 			projectDirPath = "";
@@ -497,9 +497,9 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		A1D0C0012F00000000000001 /* XCLocalSwiftPackageReference "engines" */ = {
+		A1D0C0012F00000000000001 /* XCLocalSwiftPackageReference "engines/package" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = engines;
+			relativePath = engines/package;
 		};
 /* End XCLocalSwiftPackageReference section */
 

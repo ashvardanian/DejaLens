@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
 }
 
+// Holds the debug and the release variant side by side.
+layout.buildDirectory = layout.projectDirectory.dir("build_android")
+
 android {
     namespace = "com.ashvardanian.dejalens"
     compileSdk { version = release(37) { minorApiLevel = 2 } }

@@ -1,6 +1,13 @@
-//
-// Copyright (c) Ash Vardanian
-//
+/**
+ *  @file swift/Nearby.swift
+ *  @author Ash Vardanian
+ *  @date December 25, 2026
+ *  @brief Which photos were taken near the phone.
+ *
+ *  Photos without a location are never nearby. The area is worked out from the list already in memory,
+ *  in meters, and nothing is asked of a map or a server. `SearchModel` follows the phone's position
+ *  and passes the photos inside the area to each search. No screen turns this on yet.
+ */
 
 import CoreLocation
 import USearch
@@ -13,6 +20,7 @@ struct Area: Equatable, Sendable {
     ]
     static let wantedPhotos = 10
 
+    let center: CLLocation
     let radius: Measurement<UnitLength>
     let photos: Set<Key>
 
@@ -32,19 +40,31 @@ struct Area: Equatable, Sendable {
                 $0.converted(to: .meters).value >= location.horizontalAccuracy && inside($0).count >= wanted
             } ?? widest
         photos = Set(inside(radius))
+        center = location
     }
 }
 
 /// Whether every search covers all photos or only those taken near the phone.
 enum Nearby: Equatable {
-    case off, locating, denied, inside(Area)
+    /// Without a position, or with one that waits for the library to be listed.
+    case locating(CLLocation?)
+    case off, denied, inside(Area)
 
-    var area: Area? {
+    /// The photos a search is narrowed to, or nil for all of them.
+    var photos: Set<Key>? {
         if case .inside(let area) = self {
-            area
+            area.photos
         }
         else {
             nil
+        }
+    }
+
+    var position: CLLocation? {
+        switch self {
+        case .off, .denied: nil
+        case .locating(let position): position
+        case .inside(let area): area.center
         }
     }
 }

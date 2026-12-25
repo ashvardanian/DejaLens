@@ -1,6 +1,15 @@
-//
-// Copyright (c) Ash Vardanian
-//
+/**
+ *  @file swift/Test.swift
+ *  @author Ash Vardanian
+ *  @date December 24, 2026
+ *  @brief Tests for searching, indexing, nearby areas and held frames.
+ *
+ *  They need a checkpoint in the app, but not a trained one: a picture is searched for by itself or by
+ *  one of its own regions, which match exactly under any weights. Pictures are drawn from a seed and
+ *  camera frames come from a stream, so no test needs a camera or a photo library.
+ *
+ *  The held-frame tests block the engine with a semaphore, which makes a result arrive late on purpose.
+ */
 
 import CoreGraphics
 import CoreLocation
@@ -13,6 +22,7 @@ import USearch
 
 /// A picture whose 24 × 24 grid of colored blocks depends only on the seed.
 private func picture(seed: UInt64) -> CGImage {
+    // A xorshift generator, started from the seed times the golden ratio so that close seeds differ.
     var state = seed &* 0x9E37_79B9_7F4A_7C15 | 1
     let context = CGContext(
         data: nil,
@@ -23,7 +33,7 @@ private func picture(seed: UInt64) -> CGImage {
         space: CGColorSpace(name: CGColorSpace.sRGB)!,
         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
     )!
-    for cell in 0 ..< 576 {
+    for cell in 0 ..< 24 * 24 {
         state ^= state << 13
         state ^= state >> 7
         state ^= state << 17
@@ -82,6 +92,15 @@ struct SearchEngineTests {
         #expect(try await engine().search(picture(seed: 1)).first == photos[1].key)
     }
 
+    @Test @MainActor func aFailedSearchIsAskedAgain() async throws {
+        let model = SearchModel(engine: .failed("A failed search", retried: try engine()))
+        _ = try await model.photos(like: .phrase("a mug"))
+        guard case .ready = model.engine else {
+            Issue.record("The engine that answered still counts as failed")
+            return
+        }
+    }
+
     @Test func anEditedPhotoGetsANewKey() {
         #expect(Photo(id: "a", edited: .distantPast).key != Photo(id: "a", edited: .now).key)
     }
@@ -98,7 +117,8 @@ struct SearchEngineTests {
 struct AreaTests {
     /// Photos taken this many kilometers north of the equator, and one taken nowhere known.
     private func photos(at kilometers: [Double]) -> [Photo] {
-        let places = kilometers.map { CLLocation(latitude: $0 / 111, longitude: 0) }
+        let kilometersPerDegree = 111.0
+        let places = kilometers.map { CLLocation(latitude: $0 / kilometersPerDegree, longitude: 0) }
         return (places + [nil]).enumerated().map { Photo(id: "\($0)", edited: nil, location: $1) }
     }
 
@@ -134,32 +154,65 @@ extension SearchEngine {
     }
 }
 
-/// Photos named "0" to "7", the last four taken far from the others, and a stream of frames in place of the camera.
-@MainActor struct HeldFrameTests {
+/// Photos named "0" to "7", the last four taken far from the others, and a drawn picture in place of the camera.
+@MainActor final class HeldFrameTests {
     private static let places = [CLLocation(latitude: 0, longitude: 0), CLLocation(latitude: 9, longitude: 0)]
-    let engine: SearchEngine
-    let model: SearchModel
-    let gate = DispatchSemaphore(value: 0)
-    let frames = AsyncStream.makeStream(of: Camera.Frame.self)
+    private let engine: SearchEngine
+    private let model: SearchModel
+    /// What the camera delivers a hundred times a second, or nil while it delivers nothing.
+    private var frame: Camera.Frame?
 
     init() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         engine = try SearchEngine(checkpoint: SearchModel.checkpoint, directory: directory)
-        model = SearchModel(engine: engine)
+        model = SearchModel(engine: .ready(engine))
         let photos = (0 ..< 8).map { Photo(id: "\($0)", edited: nil, location: Self.places[$0 / 4]) }
         try await engine.insert(photos.map { ($0.key, picture(seed: UInt64($0.id)!)) })
-        await model.index(photos)
-        let (model, stream) = (model, frames.stream)
-        Task { await model.follow(stream) }
+        let indexing = Task { [model] in await model.index(PhotoLibrary(photos: photos)) }
+        try await wait { self.model.indexedCount == photos.count }
+        indexing.cancel()
+
+        let frames = AsyncStream.makeStream(of: Camera.Frame.self, bufferingPolicy: .bufferingNewest(1))
+        Task { [model] in await model.follow(frames.stream) }
+        Task { [weak self] in
+            while let self {
+                if let frame { frames.continuation.yield(frame) }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            frames.continuation.finish()
+        }
     }
 
-    private func blockEngine() async {
+    private func wait(until isTrue: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while !isTrue() {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// Returns once the engine has answered what was asked before and is blocked.
+    private func blockEngine() async -> DispatchSemaphore {
+        let gate = DispatchSemaphore(value: 0)
         let entered = AsyncStream.makeStream(of: Void.self)
-        Task { [engine, gate] in await engine.block(until: gate, entered: entered.continuation) }
+        Task { [engine] in await engine.block(until: gate, entered: entered.continuation) }
         for await _ in entered.stream {}
+        return gate
     }
 
-    private func show(_ seed: UInt64) async {
+    /// Lets the engine answer the one search that waits behind the gate, and blocks it again.
+    private func answerOne(behind gate: DispatchSemaphore) async throws -> DispatchSemaphore {
+        async let next = blockEngine()
+        try await Task.sleep(for: .milliseconds(100))
+        gate.signal()
+        let nextGate = await next
+        try await Task.sleep(for: .milliseconds(100))
+        return nextGate
+    }
+
+    private func exposure(_ seed: UInt64) -> Exposure { Exposure(image: picture(seed: seed), date: .now) }
+
+    private func see(_ seed: UInt64) async throws {
         var pixels: CVPixelBuffer?
         CVPixelBufferCreate(nil, 240, 240, kCVPixelFormatType_32BGRA, nil, &pixels)
         CVPixelBufferLockBaseAddress(pixels!, [])
@@ -173,61 +226,51 @@ extension SearchEngine {
             bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         )!.draw(picture(seed: seed), in: CGRect(x: 0, y: 0, width: 240, height: 240))
         CVPixelBufferUnlockBaseAddress(pixels!, [])
-        frames.continuation.yield(Camera.Frame(pixels: pixels!))
-        while model.newest?.pixels !== pixels { await Task.yield() }
+        frame = Camera.Frame(pixels: pixels!)
+        // Longer than the pause between live searches.
+        try await Task.sleep(for: .milliseconds(400))
     }
 
     @Test func aLiveResultArrivingAfterCaptureIsDropped() async throws {
-        await blockEngine()
-        await show(1)
-        let live = try #require(model.showing)
-        await show(2)
-        model.hold()
-        let held = try #require(model.showing)
+        var gate = await blockEngine()
+        try await see(1)
+        model.hold(exposure(2))
+        gate = try await answerOne(behind: gate)
+        #expect(model.matches.isEmpty)
         gate.signal()
-        await live.value
-        #expect(model.matches.first?.id != "1")
-        await held.value
+        try await wait { !self.model.matches.isEmpty }
         #expect(model.matches.first?.id == "2")
 
-        try await Task.sleep(for: .milliseconds(400))
-        await show(3)
-        #expect(model.showing == held, "A live frame was searched while another was held")
+        try await see(3)
+        #expect(model.matches.first?.id == "2", "A live frame was searched while another was held")
     }
 
     @Test func aHeldResultArrivingAfterReleaseIsDropped() async throws {
-        await show(1)
-        await model.showing?.value
-        await blockEngine()
-        await show(2)
-        model.hold()
-        let held = try #require(model.showing)
+        try await see(1)
+        try await wait { self.model.matches.first?.id == "1" }
+        frame = nil
+        var gate = await blockEngine()
+        model.hold(exposure(2))
+        try await see(3)
         model.release()
-        gate.signal()
-        await held.value
-        #expect(model.held == nil)
+        gate = try await answerOne(behind: gate)
         #expect(model.matches.first?.id == "1")
-
-        try await Task.sleep(for: .milliseconds(400))
-        await show(3)
-        await model.showing?.value
-        #expect(model.matches.first?.id == "3")
+        gate.signal()
+        try await wait { self.model.matches.first?.id == "3" }
     }
+
     @Test func aResultForTheOldAreaIsDropped() async throws {
         model.look(around: Self.places[0])
-        await blockEngine()
-        await show(1)
-        let old = try #require(model.showing)
+        var gate = await blockEngine()
+        try await see(1)
         model.look(around: Self.places[1])
-        gate.signal()
-        await old.value
+        gate = try await answerOne(behind: gate)
         #expect(model.matches.isEmpty)
 
-        model.hold()
-        await model.showing?.value
-        #expect(Set(model.matches.map(\.id)) == ["4", "5", "6", "7"])
+        model.hold(exposure(1))
+        gate.signal()
+        try await wait { Set(self.model.matches.map(\.id)) == ["4", "5", "6", "7"] }
         model.look(around: Self.places[0])
-        await model.showing?.value
-        #expect(Set(model.matches.map(\.id)) == ["0", "1", "2", "3"], "The held frame ignored the new area")
+        try await wait { Set(self.model.matches.map(\.id)) == ["0", "1", "2", "3"] }
     }
 }

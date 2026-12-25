@@ -1,64 +1,91 @@
-//
-// Copyright (c) Ash Vardanian
-//
+/**
+ *  @file swift/ContentView.swift
+ *  @author Ash Vardanian
+ *  @date April 13, 2024
+ *  @brief Switches between the live and search screens, and holds the views they share.
+ *
+ *  This view only starts and stops the long work of `SearchModel` and `PhotoLibrary`: changing screens
+ *  interrupts none of it, and hiding the app cancels indexing until it is shown again. The views below
+ *  find what they share in the environment: the two models, `Navigation` and the `ScreenLayout`.
+ *
+ *  The held frame belongs to `SearchModel`, which is why it is still there after the search screen's X.
+ *  "Back to camera" lets it go.
+ */
 
 import SwiftUI
+
+enum Screen {
+    case live, search(Subject)
+}
+
+/// Where the person is in the app: the screen, and the photo opened over it.
+@MainActor @Observable
+final class Navigation {
+    var screen = Screen.live
+    var largePhoto: Photo?
+
+    func show(_ screen: Screen) {
+        withAnimation(.easeOut(duration: 0.215)) { self.screen = screen }
+    }
+
+    /// Ignores a text field that reports its text after the search was closed.
+    func type(_ phrase: String) {
+        if case .search(.phrase) = screen { screen = .search(.phrase(phrase)) }
+    }
+}
 
 struct ContentView: View {
     @Environment(SearchModel.self) private var searchModel
     @Environment(PhotoLibrary.self) private var library
     @Environment(\.scenePhase) private var scenePhase
-    @State private var isSearching = false
-    @State private var similar: Photo?
-    @State private var shown: Photo?
-
-    private var isReady: Bool { searchModel.engine != nil && scenePhase == .active }
+    @State private var navigation = Navigation()
 
     var body: some View {
-        ZStack {
-            Color.midnight.ignoresSafeArea()
-            if isSearching {
-                SearchView(similar: similar, isReady: isReady, shown: $shown) {
-                    withAnimation(.easeOut(duration: 0.215)) { isSearching = false }
+        GeometryReader { screen in
+            ZStack {
+                Color.midnight.ignoresSafeArea()
+                switch navigation.screen {
+                case .live: LiveView()
+                case .search(let subject): SearchView(subject: subject)
                 }
             }
-            else {
-                LiveView(isRunning: isReady && shown == nil, shown: $shown) {
-                    similar = nil
-                    withAnimation(.easeOut(duration: 0.215)) { isSearching = true }
-                }
-            }
+            .environment(\.screenLayout, ScreenLayout(size: screen.size, topInset: screen.safeAreaInsets.top))
         }
         .ignoresSafeArea(.keyboard)
-        .fullScreenCover(item: $shown) { photo in
-            LargePhotoView(photo: photo) {
-                similar = photo
-                isSearching = true
-            }
-        }
+        .fullScreenCover(item: $navigation.largePhoto) { LargePhotoView(photo: $0) }
+        .environment(navigation)
         .foregroundStyle(.white)
         .tint(.marigold)
         .preferredColorScheme(.dark)
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .task { await searchModel.open() }
         .task { await library.open() }
-        .task(id: Work(input: library.photos, isReady: isReady), priority: .utility) {
-            if isReady { await searchModel.index(library.photos) }
+        .task(id: scenePhase, priority: .utility) {
+            if scenePhase == .active { await searchModel.index(library) }
         }
     }
 }
 
-/// Changes restart the work, and hiding the app stops it.
-struct Work<Input: Equatable>: Equatable {
-    let input: Input
-    let isReady: Bool
-}
+// MARK: - Shared Style
 
 extension Color {
-    static let midnight = Color(red: 12 / 255, green: 19 / 255, blue: 37 / 255)
-    static let cobalt = Color(red: 48 / 255, green: 78 / 255, blue: 220 / 255)
-    static let marigold = Color(red: 1, green: 196 / 255, blue: 67 / 255)
-    static let ivory = Color(red: 1, green: 251 / 255, blue: 240 / 255)
+    static let midnight = Color(0x0C1325)
+    static let cobalt = Color(0x304EDC)
+    static let marigold = Color(0xFFC443)
+    static let ivory = Color(0xFFFBF0)
+    static let vermilion = Color(0xFF5429)
+
+    /// Laid over the camera, the art and the search header, to keep text on them readable.
+    static let cameraShade = Color(0x061230, opacity: 0.85)
+    static let artShade = Color(0x0326A5, opacity: 0.32)
+    static let headerShades = [Color(0x1439D3, opacity: 0.24), Color(0x1E3CD4, opacity: 0.08)]
+    static let printShadow = Color(0x061A22, opacity: 0.4)
+    static let markShadow = Color(0x04061D, opacity: 0.35)
+
+    private init(_ hex: Int, opacity: Double = 1) {
+        func channel(_ shift: Int) -> Double { Double(hex >> shift & 0xFF) / 255 }
+        self.init(red: channel(16), green: channel(8), blue: channel(0), opacity: opacity)
+    }
 }
 
 /// The system font at a size between the standard text styles, still following Dynamic Type.
@@ -74,6 +101,26 @@ extension View {
         modifier(ScaledSystemFont(size: size, weight: weight))
     }
 }
+
+/// How the screens fit the window, worked out once for all of them.
+struct ScreenLayout {
+    var size = CGSize.zero
+    var topInset: CGFloat = 0
+
+    /// Whether a notch or Dynamic Island makes the status bar tall enough for a header to move up into it.
+    var isBesideStatusBar: Bool { topInset > 40 }
+
+    var isWide: Bool { size.width > size.height }
+
+    /// Larger tiles on an iPad in portrait, where the drawn ones would look tiny.
+    var tileScale: CGFloat { size.width > 600 && !isWide ? 1.5 : 1 }
+}
+
+extension EnvironmentValues {
+    @Entry var screenLayout = ScreenLayout()
+}
+
+// MARK: - Shared Views
 
 /// Ararat in cobalt, stretched with the width it is drawn for on a phone 402 points wide.
 struct AraratView: View {
@@ -102,16 +149,17 @@ struct AraratView: View {
 /// The matching photos, or the reason there are none.
 struct MatchesView: View {
     let photos: [Photo]
-    /// The narrowest tile and its exact height.
+    /// The narrowest tile and its exact height, as drawn for a phone.
     let tile: CGSize
     let rowSpacing: CGFloat
-    @Binding var shown: Photo?
+    @Environment(Navigation.self) private var navigation
     @Environment(SearchModel.self) private var searchModel
     @Environment(PhotoLibrary.self) private var library
+    @Environment(\.screenLayout) private var layout
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let failure = searchModel.failure {
+        if case .failed(let failure, _) = searchModel.engine {
             notice("Search is unavailable. \(failure)")
         }
         else if library.access == .denied || library.access == .restricted {
@@ -124,13 +172,13 @@ struct MatchesView: View {
         }
         else {
             ScrollView {
-                let columns = [GridItem(.adaptive(minimum: tile.width), spacing: 6)]
+                let columns = [GridItem(.adaptive(minimum: tile.width * layout.tileScale), spacing: 6)]
                 LazyVGrid(columns: columns, spacing: rowSpacing) {
                     ForEach(photos) { photo in
                         Button {
-                            shown = photo
+                            navigation.largePhoto = photo
                         } label: {
-                            PhotoView(photo: photo, side: 384).frame(height: tile.height)
+                            PhotoView(photo: photo, size: .thumbnail).frame(height: tile.height * layout.tileScale)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Photo")
@@ -175,10 +223,19 @@ struct ShutterRow: View {
     @Environment(SearchModel.self) private var searchModel
     @Environment(PhotoLibrary.self) private var library
 
+    private var isIndexing: Bool {
+        if case .failed = searchModel.engine {
+            false
+        }
+        else {
+            searchModel.indexedCount < library.photos.count
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                if searchModel.failure == nil, searchModel.indexedCount < library.photos.count {
+                if isIndexing {
                     Text("Indexed \(searchModel.indexedCount) of \(library.photos.count) photos")
                         .font(.caption.monospacedDigit())
                 }
@@ -205,7 +262,7 @@ struct ShutterRow: View {
             .overlay {
                 Image("mark")
                     .clipShape(.circle)
-                    .shadow(color: Color(red: 0.015, green: 0.023, blue: 0.115, opacity: 0.35), radius: 1.2, y: 2.3)
+                    .shadow(color: .markShadow, radius: 1.2, y: 2.3)
             }
             .overlay(alignment: .bottomTrailing) {
                 if let symbol {
@@ -238,20 +295,19 @@ struct ShutterRow: View {
 /// One photo to show to someone, with the search for similar ones a tap away.
 private struct LargePhotoView: View {
     let photo: Photo
-    let findSimilar: () -> Void
-    @Environment(\.dismiss) private var dismiss
+    @Environment(Navigation.self) private var navigation
 
     var body: some View {
         VStack(spacing: 0) {
-            CloseButton { dismiss() }
+            CloseButton { navigation.largePhoto = nil }
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.trailing, 15)
-            PhotoView(photo: photo, side: 1536, contentMode: .fit)
+            PhotoView(photo: photo, size: .large, contentMode: .fit)
                 .accessibilityElement()
                 .accessibilityLabel("Photo")
             SearchButton(title: "Find similar") {
-                findSimilar()
-                dismiss()
+                navigation.screen = .search(.similar(photo))
+                navigation.largePhoto = nil
             }
         }
         .foregroundStyle(.white)
@@ -290,7 +346,7 @@ struct SearchButton: View {
 
 struct PhotoView: View {
     let photo: Photo
-    let side: CGFloat
+    let size: PictureSize
     var contentMode = ContentMode.fill
     @State private var image: CGImage?
 
@@ -301,6 +357,6 @@ struct PhotoView: View {
             }
             .clipped()
             .contentShape(Rectangle())
-            .task(id: photo) { image = await PhotoLibrary.image(of: photo, side: side) }
+            .task(id: photo) { image = await photo.image(size) }
     }
 }

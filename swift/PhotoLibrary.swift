@@ -1,6 +1,13 @@
-//
-// Copyright (c) Ash Vardanian
-//
+/**
+ *  @file swift/PhotoLibrary.swift
+ *  @author Ash Vardanian
+ *  @date December 24, 2026
+ *  @brief The photos the app may read, and their pixels.
+ *
+ *  Listing the library and reading photos happen off the main thread; only the finished list is
+ *  published on it. Nothing is downloaded: a photo kept only in iCloud arrives as the small preview
+ *  stored on this device, or not at all.
+ */
 
 import CoreLocation
 import CryptoKit
@@ -20,6 +27,7 @@ struct Photo: Identifiable, Hashable, Sendable {
         self.id = id
         self.location = location
         let digest = SHA256.hash(data: Data("\(id) \(edited?.timeIntervalSince1970 ?? 0)".utf8))
+        // A key is 128 bits, half of the digest.
         key = try! Key(bytes: Array(digest.prefix(16)))
     }
 
@@ -27,18 +35,56 @@ struct Photo: Identifiable, Hashable, Sendable {
     func hash(into hasher: inout Hasher) { hasher.combine(key) }
 }
 
+/// The shorter side to ask the library for, in pixels.
+enum PictureSize: CGFloat {
+    case thumbnail = 384
+    /// Large enough that a quarter of the photo still fills the 384 pixels a region is shrunk to.
+    case searched = 768
+    case large = 1536
+}
+
+extension Photo {
+    /// Reads a photo from this phone only, so one kept in iCloud comes as its small local preview.
+    @concurrent func image(_ size: PictureSize) async -> CGImage? {
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else {
+            return nil
+        }
+        for quality in [PHImageRequestOptionsDeliveryMode.highQualityFormat, .fastFormat] {
+            let options = PHImageRequestOptions()
+            options.deliveryMode = quality
+            options.resizeMode = .fast
+            options.isNetworkAccessAllowed = false
+            let image = await withCheckedContinuation { continuation in
+                PHImageManager.default().requestImage(
+                    for: asset,
+                    targetSize: CGSize(width: size.rawValue, height: size.rawValue),
+                    contentMode: .aspectFill,
+                    options: options
+                ) { image, _ in continuation.resume(returning: image) }
+            }
+            if let image { return image.cgImage }
+        }
+        return nil
+    }
+}
+
 /// Lists the photos the app may read, newest first, and follows their changes.
 @MainActor @Observable
 final class PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver {
-    private(set) var access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-    private(set) var photos: [Photo] = []
+    /// Undetermined until the photos it allows are listed, so an unread library never looks empty.
+    private(set) var access = PHAuthorizationStatus.notDetermined
+    private(set) var photos: [Photo]
+
+    init(photos: [Photo] = []) { self.photos = photos }
 
     /// Asks for access and lists the photos it allows.
     func open() async {
-        access = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        guard access == .authorized || access == .limited else { return }
-        PHPhotoLibrary.shared().register(self)
-        photos = await Self.fetch()
+        let access = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        if access == .authorized || access == .limited {
+            PHPhotoLibrary.shared().register(self)
+            photos = await Self.fetch()
+        }
+        self.access = access
     }
 
     nonisolated func photoLibraryDidChange(_ change: PHChange) {
@@ -62,28 +108,5 @@ final class PhotoLibrary: NSObject, PHPhotoLibraryChangeObserver {
             )
         }
         return photos
-    }
-
-    /// Reads a photo from this phone only, so one kept in iCloud comes as its small local preview.
-    @concurrent nonisolated static func image(of photo: Photo, side: CGFloat) async -> CGImage? {
-        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [photo.id], options: nil).firstObject else {
-            return nil
-        }
-        for quality in [PHImageRequestOptionsDeliveryMode.highQualityFormat, .fastFormat] {
-            let options = PHImageRequestOptions()
-            options.deliveryMode = quality
-            options.resizeMode = .fast
-            options.isNetworkAccessAllowed = false
-            let image = await withCheckedContinuation { continuation in
-                PHImageManager.default().requestImage(
-                    for: asset,
-                    targetSize: CGSize(width: side, height: side),
-                    contentMode: .aspectFill,
-                    options: options
-                ) { image, _ in continuation.resume(returning: image) }
-            }
-            if let image { return image.cgImage }
-        }
-        return nil
     }
 }

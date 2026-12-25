@@ -4,7 +4,7 @@
         {
             "name": "iphoneos",
             "generator": "Ninja",
-            "binaryDir": "${sourceDir}/build/${presetName}",
+            "binaryDir": "${sourceDir}/build_release/${presetName}",
             "cacheVariables": {
                 "SDK": "${presetName}",
                 "CMAKE_BUILD_TYPE": "Release",

@@ -1,4 +1,5 @@
-/engines/build
+/engines/build_*
+/engines/package
 /model.safetensors
 
 .DS_Store

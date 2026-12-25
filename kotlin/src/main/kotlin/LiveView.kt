@@ -17,9 +17,6 @@
 
 package com.ashvardanian.dejalens
 
-import java.util.Date
-
-import android.graphics.Bitmap
 import android.text.format.DateFormat
 import androidx.camera.compose.CameraXViewfinder
 import androidx.compose.animation.Crossfade
@@ -81,47 +78,33 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onEach
 
-/** Whether the camera runs while the live view is on the screen. */
-enum class CameraPower { On, Off }
-
 /** The live view or the held frame, over the photos closest to it. */
 @Composable
-fun LiveView(
-    searchModel: SearchModel,
-    library: PhotoLibrary,
-    heldAt: Date,
-    power: CameraPower,
-    onSearch: () -> Unit,
-    onOpen: (Photo) -> Unit,
-) = BoxWithConstraints(Modifier.fillMaxSize()) {
+fun LiveView(state: ContentState) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    val searchModel = state.searchModel
+    val compared = searchModel.compared
+    val isLive = compared == Compared.Live
     val owner = LocalLifecycleOwner.current
     val view = LocalView.current
     val haptics = LocalHapticFeedback.current
-    var camera by remember { mutableStateOf<Camera?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    val held = searchModel.held
-    var button by remember(held, camera) {
-        mutableStateOf(if (camera == null) ButtonState.Disabled else ButtonState.Ready)
+    var camera by remember { mutableStateOf<CameraState>(CameraState.Opening) }
+    var button by remember(compared, camera) {
+        mutableStateOf(if (camera is CameraState.Open) ButtonState.Ready else ButtonState.Disabled)
     }
 
-    ResumedEffect(power) {
-        if (power == CameraPower.Off) return@ResumedEffect
-        try {
-            val opened = camera ?: Camera.open(view.context).also { camera = it }
-            failure = null
-            searchModel.follow(opened.frames(owner).onEach { opened.turn(view.display.rotation) })
-        } catch (reason: Camera.Failure) {
-            failure = reason.message
+    ResumedEffect(state.cover) {
+        if (state.cover != Cover.Nothing) return@ResumedEffect
+        val opened = camera as? CameraState.Open ?: Camera.open(view.context).also { camera = it }
+        if (opened is CameraState.Open) {
+            searchModel.follow(opened.camera.frames(owner).onEach { opened.camera.turn(view.display.rotation) })
         }
     }
     LaunchedEffect(button) {
@@ -137,32 +120,39 @@ fun LiveView(
     // An upright 3:4 frame fills the height of the live view, and the print, 282 by 293, shows the same width of it.
     val zoom = if (isWide) 1f else maxOf(1f, (maxHeight - bottom - 164.dp) / maxWidth * 0.75f * 282 / 293)
     Box(if (isWide) half else Modifier.padding(bottom = bottom + 164.dp)) {
-        camera?.surface?.let { CameraXViewfinder(it, Modifier.fillMaxSize()) }
+        (camera as? CameraState.Open)?.camera?.surface?.let { CameraXViewfinder(it, Modifier.fillMaxSize()) }
     }
-    Crossfade(held, animationSpec = tween(if (held == null) 140 else 235, easing = EaseOut)) { frame ->
+    Crossfade(compared, animationSpec = tween(if (isLive) 140 else 235, easing = EaseOut)) { shown ->
         val stage = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
             .padding(top = 45.dp, bottom = if (isWide) 24.dp else bottom + 375.dp)
-        if (frame == null) {
-            Box(if (isWide) half else Modifier.fillMaxSize().drawBehind { drawBackdropFade(bottom) }) {
-                Box(Modifier.fillMaxWidth().height(164.dp).background(fade(Color(0xD9061230), Color(0x00061230))))
+        when (shown) {
+            Compared.Live -> Box(if (isWide) half else Modifier.fillMaxSize().drawBehind { drawBackdropFade(bottom) }) {
+                Box(Modifier.fillMaxWidth().height(164.dp).background(fade(Palette.CameraShades)))
                 Box(stage.fillMaxSize(), Alignment.BottomCenter) {
-                    failure?.let { BasicText(it, Modifier.align(Alignment.Center).padding(24.dp), Body.centered()) }
-                    if (camera != null) Box(Modifier.size(188.dp, 284.dp).drawBehind { drawFocusMarks() })
+                    when (val current = camera) {
+                        CameraState.Opening -> {}
+
+                        is CameraState.Open -> Box(Modifier.size(188.dp, 284.dp).drawBehind { drawFocusMarks() })
+
+                        is CameraState.Failed ->
+                            BasicText(current.message, Modifier.align(Alignment.Center).padding(24.dp), Styles.Notice)
+                    }
                 }
             }
-        } else {
-            Box(Modifier.fillMaxSize().background(Midnight)) {
+
+            is Compared.Held -> Box(Modifier.fillMaxSize().background(Palette.Midnight)) {
+                val clear = Palette.Midnight.copy(alpha = 0f)
                 val ararat = ImageBitmap.imageResource(R.drawable.ararat)
                 Box(
                     (if (isWide) half else Modifier.fillMaxSize().padding(bottom = bottom + 330.dp))
                         .clipToBounds()
                         .drawBehind {
                             drawArarat(ararat, Size(402f, 520f), DpOffset((-54).dp, (-69).dp), 550.dp, 0.79f)
-                            drawRect(fade(Color(0x520326A5), Color(0x00102ABB), 0f, size.height * 166 / 520))
-                            drawRect(fade(Midnight.copy(alpha = 0f), Midnight, size.height * 227 / 520, size.height))
+                            drawRect(fade(Palette.ArtShades, 0f, size.height * 166 / 520))
+                            drawRect(fade(listOf(clear, Palette.Midnight), size.height * 227 / 520, size.height))
                         },
                 )
-                Box(if (isWide) half else Modifier) { HeldPrint(frame, heldAt, zoom, stage) }
+                Box(if (isWide) half else Modifier) { HeldExposure(shown.exposure, zoom, stage) }
             }
         }
     }
@@ -174,12 +164,12 @@ fun LiveView(
     ) {
         val name = buildAnnotatedString {
             append("Déjà")
-            withStyle(SpanStyle(Marigold)) { append("Lens") }
+            withStyle(SpanStyle(Palette.Marigold)) { append("Lens") }
         }
-        BasicText(name, Modifier.weight(1f), Title)
-        if (camera != null && held == null) {
-            Box(Modifier.padding(end = 8.dp).size(8.dp).background(Color(0xFFFF5429), CircleShape))
-            BasicText("LIVE", style = Label)
+        BasicText(name, Modifier.weight(1f), Styles.Title)
+        if (camera is CameraState.Open && isLive) {
+            Box(Modifier.padding(end = 8.dp).size(8.dp).background(Palette.Vermilion, CircleShape))
+            BasicText("LIVE", style = Styles.Label)
         }
     }
     Column(
@@ -187,44 +177,38 @@ fun LiveView(
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .then(if (isWide) half.statusBarsPadding() else Modifier),
     ) {
-        val count = searchModel.matches.size
-        Results(
-            searchModel,
-            library,
-            if (count == 1) "1 match" else "$count matches",
-            Modifier.then(if (isWide) Modifier.weight(1f) else Modifier.height(171.dp)),
-            headingStart = 16.dp,
-            searchModel.failure,
-            trailing = { Action("Search", onSearch, Modifier.padding(end = 5.dp), R.drawable.search) },
-        ) {
-            // Live matches change several times a second, too often to move.
-            val movement = if (held == null) Movement.Instant else Movement.Animated
-            PhotoGrid(library, searchModel.matches, 72.dp, rowHeight = 82.dp, rowGap = 5.dp, movement, onOpen)
+        val matches = searchModel.matches
+        ResultsView(
+            state,
+            Results(
+                if (matches.size == 1) "1 match" else "${matches.size} matches",
+                matches,
+                searchModel.failure,
+                // Live matches change several times a second, too often to move.
+                if (isLive) Movement.Instant else Movement.Animated,
+            ),
+            ResultsLayout.Live,
+            if (isWide) Modifier.weight(1f) else Modifier.height(171.dp),
+        ) { Action("Search", state::openSearch, Modifier.padding(end = 5.dp), R.drawable.search) }
+        // A screen reader spends the double tap on pressing the button once.
+        val pressOnce = Modifier.semantics {
+            onClick("Clear") {
+                searchModel.release()
+                true
+            }
         }
-        Controls(
-            if (held == null) "Hold frame" else "Double-tap to clear",
-            // A screen reader spends the double tap on pressing the button once.
-            if (held == null) {
-                Modifier
-            } else {
-                Modifier.semantics {
-                    onClick("Clear") {
-                        searchModel.release()
-                        true
-                    }
-                }
-            },
+        ShutterRow(
+            if (isLive) "Hold frame" else "Double-tap to clear",
+            if (isLive) Modifier else pressOnce,
             button,
-            badge = if (held == null) {
-                null
-            } else if (button == ButtonState.Waiting) {
-                R.drawable.refresh
-            } else {
-                R.drawable.lock
+            badge = when {
+                isLive -> null
+                button == ButtonState.Waiting -> R.drawable.refresh
+                else -> R.drawable.lock
             },
         ) {
             when {
-                held == null -> {
+                isLive -> {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
                     searchModel.hold()
                 }
@@ -242,7 +226,7 @@ fun LiveView(
 
 /** The held frame as a paper print, with the time it was taken. */
 @Composable
-private fun HeldPrint(frame: Bitmap, heldAt: Date, zoom: Float, modifier: Modifier) =
+private fun HeldExposure(exposure: Exposure, zoom: Float, modifier: Modifier) =
     BoxWithConstraints(modifier.fillMaxSize(), Alignment.Center) {
         // Tilted, the print takes 322 by 361.
         val scale = minOf(1f, maxHeight / 361.dp, maxWidth / 322.dp)
@@ -253,12 +237,15 @@ private fun HeldPrint(frame: Bitmap, heldAt: Date, zoom: Float, modifier: Modifi
                     scaleY = scale
                     rotationZ = -3.3f
                 }
-                .dropShadow(RoundedCornerShape(1.dp), Shadow(25.dp, Color(0x66061A22), offset = DpOffset(0.dp, 11.dp)))
-                .background(Paper, RoundedCornerShape(1.dp))
+                .dropShadow(
+                    RoundedCornerShape(1.dp),
+                    Shadow(25.dp, Palette.PrintShadow, offset = DpOffset(0.dp, 11.dp)),
+                )
+                .background(Palette.Ivory, RoundedCornerShape(1.dp))
                 .padding(start = 10.dp, top = 10.dp, end = 10.dp),
         ) {
             Image(
-                remember(frame) { frame.asImageBitmap() },
+                remember(exposure) { exposure.image.asImageBitmap() },
                 contentDescription = "Held frame",
                 Modifier.fillMaxWidth().height(293.dp).clipToBounds().graphicsLayer {
                     scaleX = zoom
@@ -268,11 +255,10 @@ private fun HeldPrint(frame: Bitmap, heldAt: Date, zoom: Float, modifier: Modifi
                 contentScale = ContentScale.Crop,
             )
             Row(Modifier.weight(1f).padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Symbol(R.drawable.lock, 16.dp, color = Midnight)
-                val label = Label.copy(Midnight, fontSize = 11.sp)
-                BasicText("FRAME HELD", Modifier.weight(1f).padding(start = 8.dp), label, maxLines = 1)
-                val time = DateFormat.getTimeFormat(LocalContext.current).format(heldAt)
-                BasicText(time, style = Body.copy(Midnight, fontWeight = FontWeight.SemiBold), maxLines = 1)
+                Symbol(R.drawable.lock, 16.dp, color = Palette.Midnight)
+                BasicText("FRAME HELD", Modifier.weight(1f).padding(start = 8.dp), Styles.PrintLabel, maxLines = 1)
+                val time = DateFormat.getTimeFormat(LocalContext.current).format(exposure.date)
+                BasicText(time, style = Styles.PrintTime, maxLines = 1)
             }
         }
     }
@@ -280,9 +266,9 @@ private fun HeldPrint(frame: Bitmap, heldAt: Date, zoom: Float, modifier: Modifi
 /** Darkens the live view towards the photos below it. */
 private fun DrawScope.drawBackdropFade(bottom: Dp) {
     val end = size.height - (bottom + 174.dp).toPx()
-    val clear = Midnight.copy(alpha = 0f)
-    drawRect(fade(clear, Midnight, end - 354.dp.toPx(), end))
-    drawRect(fade(clear, Midnight.copy(alpha = 0.74f), end - 244.dp.toPx(), end - 4.dp.toPx()))
+    val clear = Palette.Midnight.copy(alpha = 0f)
+    drawRect(fade(listOf(clear, Palette.Midnight), end - 354.dp.toPx(), end))
+    drawRect(fade(listOf(clear, Palette.Midnight.copy(alpha = 0.74f)), end - 244.dp.toPx(), end - 4.dp.toPx()))
 }
 
 private fun DrawScope.drawFocusMarks() {

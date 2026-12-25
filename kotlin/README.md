@@ -20,7 +20,7 @@ From the root of the repository:
 gradle -p kotlin assembleDebug
 ```
 
-The app lands in `kotlin/build/outputs/apk/debug`.
+The app lands in `kotlin/build_android/outputs/apk/debug`.
 
 ## Running
 

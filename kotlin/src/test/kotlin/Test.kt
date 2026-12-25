@@ -2,9 +2,9 @@
  *  @file kotlin/src/test/kotlin/Test.kt
  *  @author Ash Vardanian
  *  @date December 24, 2026
- *  @brief Checks the search model on the computer, with a stand-in for the engine.
+ *  @brief Checks the search model on the computer, with stand-ins for the engine and the photos.
  *
- *  The stand-in answers a picture search only when a test tells it to, even if the search was
+ *  The engine answers a picture search only when a test tells it to, even if the search was
  *  cancelled, which is how a late answer is made on purpose. Time is virtual, so no test waits.
  *
  *  Android's classes are empty here and pictures have no pixels, so each is recognized by
@@ -17,7 +17,11 @@ package com.ashvardanian.dejalens
 
 import java.util.UUID
 
+import android.content.ContextWrapper
 import android.graphics.Bitmap
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -35,31 +39,43 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** A picture without pixels, which the computer has no Android to draw. */
-private fun picture(): Bitmap = Bitmap::class.java.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+/** An empty instance of an Android class, which the computer has no Android to make properly. */
+private inline fun <reified Class> hollow(): Class =
+    Class::class.java.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+
+private fun picture(): Bitmap = hollow()
+
+private class FakePhotoLibrary(val read: suspend (Photo) -> Bitmap?) : PhotoLibrary(ContextWrapper(null)) {
+    override suspend fun image(photo: Photo, size: PictureSize) = read(photo)
+}
 
 /** Finds the photo inserted with the same picture, and only once the test answers. */
 private class FakeSearchEngine : SearchEngine {
-    val inserted = mutableMapOf<UUID, Bitmap>()
+    val inserted = mutableMapOf<Photo, Bitmap>()
     var savedCount = 0
+    val phrases = mutableListOf<String>()
     val searches = mutableListOf<CompletableDeferred<Unit>>()
 
-    override suspend fun contains(photo: Photo) = photo.key in inserted
+    override suspend fun contains(photo: Photo) = photo in inserted
 
-    override suspend fun insert(photos: List<Pair<UUID, Bitmap>>) {
-        inserted += photos
+    override suspend fun insert(pictures: Map<Photo, Bitmap>) {
+        inserted += pictures
     }
 
     override suspend fun save() {
         savedCount = inserted.size
     }
 
-    override suspend fun search(phrase: String): List<UUID> = check(phrase != "broken") { "Broken" }.let { emptyList() }
+    override suspend fun search(phrase: String): List<UUID> {
+        phrases += phrase
+        check(phrase != "broken") { "Broken" }
+        return emptyList()
+    }
 
     override suspend fun search(image: Bitmap): List<UUID> {
         val answer = CompletableDeferred<Unit>().also { searches += it }
         withContext(NonCancellable) { answer.await() }
-        return inserted.filterValues { it === image }.keys.toList()
+        return inserted.filterValues { it === image }.keys.map { it.key }
     }
 
     fun answer(search: Int) = searches[search].complete(Unit)
@@ -74,9 +90,12 @@ class SearchModelTests {
     private val pictures = photos.associateWith { picture() }
     private val frames = Channel<Bitmap>(Channel.UNLIMITED)
 
+    private fun model(read: suspend (Photo) -> Bitmap? = pictures::get) =
+        SearchModel(FakePhotoLibrary(read), hollow(), EngineState.Ready(engine))
+
     private suspend fun TestScope.following(): SearchModel {
-        val model = SearchModel(backgroundScope, engine)
-        model.index(photos, pictures::get)
+        val model = model()
+        model.index(photos)
         backgroundScope.launch { model.follow(frames.consumeAsFlow()) }
         return model
     }
@@ -86,13 +105,19 @@ class SearchModelTests {
         runCurrent()
     }
 
+    /** Lets the flows see changed state, which Compose does by itself on a phone. */
+    private fun TestScope.settle() {
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+    }
+
     @Test
     fun aLiveResultArrivingAfterHoldingIsDropped() = runTest {
         val model = following()
         show(photos[1])
         show(photos[2])
         model.hold()
-        runCurrent()
+        settle()
         engine.answer(0)
         runCurrent()
         assertEquals(emptyList<Photo>(), model.matches)
@@ -112,24 +137,27 @@ class SearchModelTests {
         engine.answer(0)
         show(photos[2])
         model.hold()
-        runCurrent()
+        settle()
         model.release()
+        settle()
         engine.answer(1)
         runCurrent()
-        assertNull(model.held)
+        assertEquals(Compared.Live, model.compared)
         assertEquals(listOf(photos[1]), model.matches)
+
+        engine.answer(2)
 
         advanceTimeBy(PAUSE)
         show(photos[3])
-        engine.answer(2)
+        engine.answer(3)
         runCurrent()
         assertEquals(listOf(photos[3]), model.matches)
     }
 
     @Test
     fun anInterruptedIndexIsSavedAndResumed() = runTest {
-        val model = SearchModel(backgroundScope, engine)
-        val indexing = launch { model.index(photos) { if (it.id < 10) picture() else awaitCancellation() } }
+        val interrupted = model { if (it.id < 10) picture() else awaitCancellation() }
+        val indexing = launch { interrupted.index(photos) }
         runCurrent()
         indexing.cancel()
         runCurrent()
@@ -137,7 +165,8 @@ class SearchModelTests {
         assertEquals(8, engine.savedCount)
 
         val read = mutableListOf<Photo>()
-        model.index(photos) { photo -> picture().also { read += photo } }
+        val model = model { photo -> picture().also { read += photo } }
+        model.index(photos)
         assertEquals(photos.drop(8), read)
         assertEquals(20, engine.savedCount)
         assertEquals(20, model.indexedCount)
@@ -145,19 +174,33 @@ class SearchModelTests {
 
     @Test
     fun aPhotoThatCannotBeReadStillCountsAsDone() = runTest {
-        val model = SearchModel(backgroundScope, engine)
-        model.index(photos) { photo -> if (photo.id == 3L) null else picture() }
+        val model = model { photo -> if (photo.id == 3L) null else picture() }
+        model.index(photos)
         assertEquals(20, model.indexedCount)
         assertEquals(19, engine.savedCount)
     }
 
     @Test
     fun aFailureIsForgottenOnceASearchWorks() = runTest {
-        val model = SearchModel(backgroundScope, engine)
-        model.photos("broken")
+        val model = model()
+        model.photos(Subject.Phrase(TextFieldState("broken")))
         assertEquals("Broken", model.failure)
-        model.photos("dogs")
+        model.photos(Subject.Phrase(TextFieldState("dogs")))
         assertNull(model.failure)
+    }
+
+    @Test
+    fun aPhraseTypedQuicklyIsSearchedOnce() = runTest {
+        val state = ContentState(FakePhotoLibrary(pictures::get), model())
+        backgroundScope.launch { state.search() }
+        state.openSearch()
+        val subject = (state.screen as Screen.Search).subject as Subject.Phrase
+        for (phrase in listOf("d", "do", "dog")) {
+            subject.typed.setTextAndPlaceCursorAtEnd(phrase)
+            settle()
+        }
+        advanceTimeBy(PAUSE)
+        assertEquals(listOf("dog"), engine.phrases)
     }
 }
 

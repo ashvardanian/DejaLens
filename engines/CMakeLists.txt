@@ -17,12 +17,14 @@ FetchContent_Declare(
 include_directories(include)
 FetchContent_MakeAvailable(uform usearch)
 
-# `Package.swift` reads the Swift sources and the XCFramework from `build/`, and each preset adds its own slice.
-set(package_ "${PROJECT_SOURCE_DIR}/build")
+# Both presets assemble the one package that Xcode reads, each adding its own slice to the XCFramework.
+set(package_ "${PROJECT_SOURCE_DIR}/package")
 set(headers_ "${PROJECT_BINARY_DIR}/headers")
 set(archive_ "${PROJECT_BINARY_DIR}/libEngines.a")
 add_custom_target(
     engines ALL
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${package_}"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${PROJECT_SOURCE_DIR}/Package.swift" "${package_}"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${uform_SOURCE_DIR}/swift" "${package_}/UForm"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${usearch_SOURCE_DIR}/swift" "${package_}/USearch"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${numkong_SOURCE_DIR}/swift" "${package_}/NumKong"

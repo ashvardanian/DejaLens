@@ -1,133 +1,161 @@
-//
-// Copyright (c) Ash Vardanian
-//
+/**
+ *  @file swift/LiveView.swift
+ *  @author Ash Vardanian
+ *  @date April 29, 2024
+ *  @brief The camera or a held frame, above the photos that look like it.
+ *
+ *  The camera runs only while this screen is visible, the app is active and no photo is open over it.
+ *  It keeps running behind a held frame, so clearing that frame returns to a live picture at once.
+ *
+ *  - The live view and the held frame leave the screen whenever the app is not active, because iOS then
+ *    saves a picture of the screen to disk.
+ *  - Only the middle square of a frame is compared; the focus marks are a decoration.
+ *  - With VoiceOver or Switch Control, one activation clears a held frame instead of two quick taps.
+ */
 
 import SwiftUI
 
 /// What the camera sees, or the frame held instead of it, above the photos that look like it.
 struct LiveView: View {
-    let isRunning: Bool
-    @Binding var shown: Photo?
-    let search: () -> Void
+    private enum CameraState {
+        case opening, open(Camera), failed(String)
+    }
+
+    /// What the upper part of the screen shows.
+    private enum Sight {
+        case nothing, live(Camera), held(Exposure), failed(String)
+    }
+
     @Environment(SearchModel.self) private var searchModel
+    @Environment(Navigation.self) private var navigation
+    @Environment(\.screenLayout) private var layout
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverEnabled
     @Environment(\.accessibilitySwitchControlEnabled) private var isSwitchControlEnabled
-    @State private var camera: Camera?
-    @State private var failure: String?
-    @State private var isWaitingForSecondTap = false
+    @State private var camera = CameraState.opening
+    /// Forgotten after 360 milliseconds without a second one.
+    @State private var firstTap: Date?
     /// Where the matches begin, which every backdrop fades towards.
     @State private var matchesTop: CGFloat = 0
 
-    /// The system stores a picture of a hidden app on disk, so nothing the camera saw may be in it.
-    private var held: CGImage? { scenePhase == .active ? searchModel.held : nil }
-    private var isLive: Bool { scenePhase == .active && camera != nil && searchModel.held == nil }
+    private var isRunning: Bool { scenePhase == .active && navigation.largePhoto == nil }
 
-    var body: some View {
-        GeometryReader { screen in
-            let isWide = screen.size.width > screen.size.height
-            let scale: CGFloat = !isWide && screen.size.width > 600 ? 1.5 : 1
-            let tile = CGSize(width: 80 * scale, height: 82 * scale)
-            let layout = isWide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-            layout {
-                scene(isBesideStatusBar: screen.safeAreaInsets.top > 40)
-                    .background(alignment: .top) { if isWide { backdrop(isWide: true).ignoresSafeArea() } }
-                VStack(spacing: 0) {
-                    heading
-                    MatchesView(photos: searchModel.matches, tile: tile, rowSpacing: 5, shown: $shown)
-                        .frame(height: isWide ? nil : 2 * tile.height + 5)
-                    shutter
-                }
-                .frame(width: isWide ? 402 : nil)
-                .onGeometryChange(for: CGFloat.self) {
-                    $0.frame(in: .global).minY
-                } action: {
-                    matchesTop = $0
-                }
-            }
-            .background(alignment: .top) { if !isWide { backdrop(isWide: false).ignoresSafeArea() } }
-        }
-        .task(id: isRunning) {
-            guard isRunning else { return }
-            do {
-                if camera == nil { camera = try await Camera.open() }
-                if let camera { await searchModel.follow(camera.frames()) }
-            }
-            catch { failure = error.localizedDescription }
-        }
-        .task(id: isWaitingForSecondTap) {
-            guard isWaitingForSecondTap else { return }
-            try? await Task.sleep(for: .milliseconds(360))
-            isWaitingForSecondTap = false
+    private var openCamera: Camera? {
+        guard case .open(let camera) = camera else { return nil }
+        return camera
+    }
+
+    private var sight: Sight {
+        switch (searchModel.compared, camera) {
+        case (.live, .failed(let failure)): .failed(failure)
+        // The system stores a picture of a hidden app on disk, so nothing the camera saw may be in it.
+        case _ where scenePhase != .active: .nothing
+        case (.held(let exposure), _): .held(exposure)
+        case (.live, .open(let camera)): .live(camera)
+        case (.live, .opening): .nothing
         }
     }
 
-    private func scene(isBesideStatusBar: Bool) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("Déjà\(Text("Lens").foregroundStyle(Color.marigold))")
-                    .font(.custom("Poppins-SemiBold", size: 25, relativeTo: .title))
-                    .tracking(-1.55)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if isLive {
-                    Circle().fill(Color(red: 1, green: 84 / 255, blue: 41 / 255)).frame(width: 8, height: 8)
-                    Text("LIVE").font(.caption.weight(.semibold)).tracking(1.25)
+    var body: some View {
+        let stack = layout.isWide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        stack {
+            VStack(spacing: 0) {
+                header
+                GeometryReader { area in
+                    picture(in: area.size).frame(width: area.size.width, height: area.size.height)
                 }
             }
-            .frame(minHeight: 32)
-            .padding(.leading, 23)
-            .padding(.trailing, 32)
-            .padding(.top, isBesideStatusBar ? -9 : 5)
-            GeometryReader { area in
-                Group {
-                    if let held {
-                        HeldExposure(image: held, date: searchModel.heldAt)
-                            .scaleEffect(min(area.size.width / 402, area.size.height / 384, 1.5))
-                            .offset(y: 4)
-                    }
-                    else if let failure {
-                        Text(failure).systemFont(17, .regular).multilineTextAlignment(.center).padding(.horizontal, 40)
-                    }
-                    else if isLive {
-                        FocusMarks()
-                            .stroke(.white, lineWidth: 2)
-                            .frame(width: 186, height: min(282, area.size.height - 2))
-                            .padding(1)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .frame(width: area.size.width, height: area.size.height)
+            .background(alignment: .top) { if layout.isWide { backdrop.ignoresSafeArea() } }
+            VStack(spacing: 0) {
+                heading
+                MatchesView(photos: searchModel.matches, tile: CGSize(width: 80, height: 82), rowSpacing: 5)
+                    .frame(height: layout.isWide ? nil : 2 * 82 * layout.tileScale + 5)
+                shutter
             }
+            .frame(width: layout.isWide ? 402 : nil)
+            .onGeometryChange(for: CGFloat.self) {
+                $0.frame(in: .global).minY
+            } action: {
+                matchesTop = $0
+            }
+        }
+        .background(alignment: .top) { if !layout.isWide { backdrop.ignoresSafeArea() } }
+        .task(id: isRunning) {
+            guard isRunning, await searchModel.openedEngine() != nil else { return }
+            do {
+                let camera =
+                    if let openCamera { openCamera }
+                    else { try await Camera.open() }
+                self.camera = .open(camera)
+                await searchModel.follow(camera.frames())
+            }
+            catch { camera = .failed(error.localizedDescription) }
+        }
+        .task(id: firstTap) {
+            guard firstTap != nil, (try? await Task.sleep(for: .milliseconds(360))) != nil else { return }
+            firstTap = nil
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text("Déjà\(Text("Lens").foregroundStyle(Color.marigold))")
+                .font(.custom("Poppins-SemiBold", size: 25, relativeTo: .title))
+                .tracking(-1.55)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            if case .live = sight {
+                Circle().fill(Color.vermilion).frame(width: 8, height: 8)
+                Text("LIVE").font(.caption.weight(.semibold)).tracking(1.25)
+            }
+        }
+        .frame(minHeight: 32)
+        .padding(.leading, 23)
+        .padding(.trailing, 32)
+        .padding(.top, layout.isBesideStatusBar ? -9 : 5)
+    }
+
+    @ViewBuilder private func picture(in area: CGSize) -> some View {
+        switch sight {
+        case .nothing: EmptyView()
+        case .live:
+            FocusMarks()
+                .stroke(.white, lineWidth: 2)
+                .frame(width: 186, height: min(282, area.height - 2))
+                .padding(1)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .accessibilityHidden(true)
+        case .held(let exposure):
+            HeldExposure(exposure: exposure)
+                .scaleEffect(min(area.width / 402, area.height / 384, 1.5))
+                .offset(y: 4)
+        case .failed(let failure):
+            Text(failure).systemFont(17, .regular).multilineTextAlignment(.center).padding(.horizontal, 40)
         }
     }
 
     /// The live view, or cobalt behind a held frame, fading into the matches unless they are beside it.
-    private func backdrop(isWide: Bool) -> some View {
+    private var backdrop: some View {
         ZStack(alignment: .top) {
-            if held != nil {
-                AraratView(frame: CGRect(x: -54, y: -69, width: 550, height: 550), opacity: 0.79)
-                    .overlay(alignment: .top) {
-                        fade(Color(red: 3 / 255, green: 38 / 255, blue: 165 / 255, opacity: 0.32), .clear, height: 166)
-                    }
-                    .overlay(alignment: .bottom) { if !isWide { fade(.clear, .midnight, height: 293) } }
-                    .frame(height: isWide ? nil : matchesTop + 45)
-            }
-            else if isLive, let camera {
+            switch sight {
+            case .nothing, .failed: EmptyView()
+            case .live(let camera):
                 CameraPreview(camera: camera)
-                    .overlay(alignment: .top) {
-                        fade(Color(red: 6 / 255, green: 18 / 255, blue: 48 / 255, opacity: 0.85), .clear, height: 164)
-                    }
+                    .overlay(alignment: .top) { fade(.cameraShade, .clear, height: 164) }
                     .overlay(alignment: .bottom) {
-                        if !isWide {
+                        if !layout.isWide {
                             ZStack(alignment: .bottom) {
                                 fade(.clear, .midnight, height: 354)
                                 fade(.clear, .midnight.opacity(0.74), height: 240)
                             }
                         }
                     }
-                    .frame(height: isWide ? nil : matchesTop + 201)
+                    .frame(height: layout.isWide ? nil : matchesTop + 201)
+            case .held:
+                AraratView(frame: CGRect(x: -54, y: -69, width: 550, height: 550), opacity: 0.79)
+                    .overlay(alignment: .top) { fade(.artShade, .clear, height: 166) }
+                    .overlay(alignment: .bottom) { if !layout.isWide { fade(.clear, .midnight, height: 293) } }
+                    .frame(height: layout.isWide ? nil : matchesTop + 45)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -143,7 +171,7 @@ struct LiveView: View {
         HStack {
             Text("^[\(searchModel.matches.count) match](inflect: true)").systemFont(19)
             Spacer()
-            SearchButton(title: "Search", action: search)
+            SearchButton(title: "Search") { navigation.show(.search(.phrase(""))) }
         }
         .padding(.leading, 16)
         .padding(.trailing, 21)
@@ -151,17 +179,14 @@ struct LiveView: View {
     }
 
     @ViewBuilder private var shutter: some View {
-        if searchModel.held == nil {
-            ShutterRow(title: "Hold frame") {
-                withAnimation(.easeOut(duration: 0.235)) { searchModel.hold() }
-            }
-            .disabled(camera == nil)
-        }
-        else {
+        switch searchModel.compared {
+        case .live:
+            ShutterRow(title: "Hold frame", action: hold).disabled(openCamera == nil)
+        case .held:
             ShutterRow(
                 title: "Double-tap to clear",
-                symbol: isWaitingForSecondTap ? "refresh" : "lock",
-                color: isWaitingForSecondTap ? .white : .marigold,
+                symbol: firstTap == nil ? "lock" : "refresh",
+                color: firstTap == nil ? .marigold : .white,
                 action: tapHeld
             )
             .accessibilityElement(children: .combine)
@@ -169,13 +194,18 @@ struct LiveView: View {
         }
     }
 
+    private func hold() {
+        guard let exposure = openCamera?.exposure else { return }
+        withAnimation(.easeOut(duration: 0.235)) { searchModel.hold(exposure) }
+    }
+
     /// Clears on the second tap, or at once where a double tap already means one activation.
     private func tapHeld() {
-        guard isWaitingForSecondTap || isVoiceOverEnabled || isSwitchControlEnabled else {
-            isWaitingForSecondTap = true
+        guard firstTap != nil || isVoiceOverEnabled || isSwitchControlEnabled else {
+            firstTap = .now
             return
         }
-        isWaitingForSecondTap = false
+        firstTap = nil
         withAnimation(.easeOut(duration: 0.14)) { searchModel.release() }
     }
 }
@@ -197,16 +227,15 @@ private struct FocusMarks: Shape {
 
 /// The held frame as a tilted print with the time it was taken.
 private struct HeldExposure: View {
-    let image: CGImage
-    let date: Date
+    let exposure: Exposure
 
     private var time: String {
-        date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+        exposure.date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            Image(decorative: image, scale: 1)
+            Image(decorative: exposure.image, scale: 1)
                 .resizable()
                 .scaledToFill()
                 .frame(width: 282, height: 293)
@@ -226,7 +255,7 @@ private struct HeldExposure: View {
         .frame(width: 302, height: 344)
         .background(Color.ivory, in: .rect(cornerRadius: 1))
         .compositingGroup()
-        .shadow(color: Color(red: 6 / 255, green: 26 / 255, blue: 34 / 255, opacity: 0.4), radius: 12.5, y: 11)
+        .shadow(color: .printShadow, radius: 12.5, y: 11)
         .rotationEffect(.degrees(-3.3))
         .accessibilityElement()
         .accessibilityLabel("Frame held at \(time)")

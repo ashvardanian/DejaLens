@@ -1,13 +1,31 @@
-//
-// Copyright (c) Ash Vardanian
-//
+/**
+ *  @file swift/Camera.swift
+ *  @author Ash Vardanian
+ *  @date December 24, 2026
+ *  @brief The back camera and its live picture.
+ *
+ *  The session feeds two places: the preview layer, which draws by itself, and a stream of frames for
+ *  the search. The stream keeps only the newest frame, so a slow reader skips frames instead of
+ *  falling behind. The newest frame is also kept beside the stream, so that a view can be held while
+ *  an older frame is still being searched. No frame is written to disk.
+ *
+ *  Starting and stopping the session can block, so both happen on the queue that delivers the frames,
+ *  away from the main thread. The session runs only while something reads the stream.
+ */
 
 import AVFoundation
 import SwiftUI
+import Synchronization
 import VideoToolbox
 
+/// One view kept from the camera, only in memory.
+struct Exposure: Equatable {
+    let image: CGImage
+    let date: Date
+}
+
 /// The back camera, which hands over its newest frame from memory and never writes one to disk.
-final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, Sendable {
     enum Failure: LocalizedError {
         case missing, denied
 
@@ -35,11 +53,17 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
         }
     }
 
-    let session = AVCaptureSession()
-    let device: AVCaptureDevice
-    let output = AVCaptureVideoDataOutput()
+    // Configured once before anyone shares the camera, and then used as the capture API allows.
+    nonisolated(unsafe) let session = AVCaptureSession()
+    nonisolated(unsafe) let device: AVCaptureDevice
+    nonisolated(unsafe) let output = AVCaptureVideoDataOutput()
     private let queue = DispatchQueue(label: "Camera")
-    private var newest: AsyncStream<Frame>.Continuation?
+    private let feed = Mutex<(reader: AsyncStream<Frame>.Continuation?, newest: Frame?)>((nil, nil))
+
+    /// What the camera sees at this moment, once it runs.
+    var exposure: Exposure? {
+        feed.withLock { $0.newest }?.image.map { Exposure(image: $0, date: .now) }
+    }
 
     /// Asks for access and prepares the back camera.
     @concurrent static func open() async throws -> Camera {
@@ -53,6 +77,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
     private init(_ device: AVCaptureDevice) throws {
         self.device = device
         super.init()
+        // Its middle square of 720 pixels is still more than the 384 the search shrinks it to.
         session.sessionPreset = .hd1280x720
         session.addInput(try AVCaptureDeviceInput(device: device))
         session.addOutput(output)
@@ -63,10 +88,17 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
     func frames() -> AsyncStream<Frame> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             queue.async {
-                self.newest = continuation
+                self.feed.withLock { $0.reader = continuation }
                 self.session.startRunning()
             }
-            continuation.onTermination = { _ in self.queue.async { self.session.stopRunning() } }
+            continuation.onTermination = { _ in
+                self.queue.async {
+                    // An older reader may finish its last search after a new one has started the camera.
+                    guard self.feed.withLock({ $0.reader == continuation }) else { return }
+                    self.session.stopRunning()
+                    self.feed.withLock { $0 = (nil, nil) }
+                }
+            }
         }
     }
 
@@ -76,7 +108,11 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unc
         from connection: AVCaptureConnection
     ) {
         guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
-        newest?.yield(Frame(pixels: pixels))
+        let frame = Frame(pixels: pixels)
+        feed.withLock {
+            $0.newest = frame
+            $0.reader?.yield(frame)
+        }
     }
 }
 

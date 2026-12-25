@@ -1,6 +1,22 @@
-//
-// Copyright (c) Ash Vardanian
-//
+/**
+ *  @file swift/SearchModel.swift
+ *  @author Ash Vardanian
+ *  @date April 22, 2024
+ *  @brief Compares the camera, phrases and photos with the photo library, all on the device.
+ *
+ *  `SearchEngine` is an actor that owns UForm's model and USearch's index and runs one call at a time.
+ *  `SearchModel` stays on the main thread, decides what to search for, and publishes the results.
+ *
+ *  - A photo is stored as five vectors, for the whole picture and four overlapping quarters, under one
+ *    key. Its rank is that of its best vector.
+ *  - Live searching is one loop, paced by the camera's frames. The engine can't stop halfway, so when
+ *    a view is held or released meanwhile, the answer to the older question is dropped.
+ *  - Indexing is another loop, which starts a new pass whenever the library changes. Hiding the app
+ *    cancels it, and it finishes its batch and saves in the time iOS grants.
+ *  - Camera frames, the held frame and the phone's position stay in memory. Only the index is saved,
+ *    outside of backups, in a file named after the model's hash.
+ *  - Threads sleep between calls, and work slows down when the phone is hot or saving power.
+ */
 
 import Accelerate
 import CoreLocation
@@ -9,6 +25,8 @@ import NumKong
 import SwiftUI
 import UForm
 import USearch
+
+// MARK: - Engine
 
 /// The whole picture and its four overlapping quarters, each two thirds of its width and height.
 func regions(width: Int, height: Int) -> [CGRect] {
@@ -169,37 +187,92 @@ actor SearchEngine {
     }
 }
 
+// MARK: - Indexing
+
+/// One pass over the library, which embeds the photos the index lacks and saves it now and then.
+private struct Indexing {
+    /// Photos embedded in one call, during which every search has to wait.
+    private static let batchSize = 8
+    /// Photos indexed between saves, as each one writes the whole index again.
+    private static let photosPerSave = 512
+
+    private let engine: SearchEngine
+    private let total: Int
+    private(set) var missing: ArraySlice<Photo> = []
+    private var unsavedCount = 0
+
+    /// Counts photos that can't be read too, or the progress would never end; a later pass tries them again.
+    var indexedCount: Int { total - missing.count }
+
+    /// Finds the photos to embed, so an interrupted pass resumes where it stopped.
+    init(_ photos: [Photo], with engine: SearchEngine) async throws {
+        self.engine = engine
+        total = photos.count
+        for photo in photos where try await !engine.contains(photo) { missing.append(photo) }
+    }
+
+    mutating func embedBatch() async throws {
+        var batch: [(key: Key, image: CGImage)] = []
+        for photo in missing.prefix(Self.batchSize) {
+            if let image = await photo.image(.searched) { batch.append((photo.key, image)) }
+        }
+        missing = missing.dropFirst(Self.batchSize)
+        guard !batch.isEmpty else { return }
+        try await engine.insert(batch)
+        unsavedCount += batch.count
+        if unsavedCount >= Self.photosPerSave { try await save() }
+    }
+
+    mutating func save() async throws {
+        guard unsavedCount > 0 else { return }
+        try await engine.save()
+        unsavedCount = 0
+    }
+}
+
+// MARK: - Model
+
+/// What to look for among the photos, apart from what the camera sees.
+enum Subject: Equatable {
+    case phrase(String), similar(Photo)
+}
+
+/// What the matches are closest to.
+enum Compared: Equatable {
+    case live, held(Exposure)
+}
+
+/// Whether searches are answered, or what to tell the user instead.
+enum EngineState {
+    case opening, ready(SearchEngine)
+    /// The next question goes to `retried`, and one that works makes the engine ready again.
+    case failed(String, retried: SearchEngine?)
+}
+
 /// What the camera sees or holds, the photos closest to it, and how much of the library is searchable.
 @MainActor @Observable
 final class SearchModel {
+    /// An answer counts only while neither part has changed.
+    private struct Question: Equatable {
+        let compared: Compared
+        let photos: Set<Key>?
+    }
+
     /// The model file, the only setting to change for another model.
     nonisolated static let checkpoint = Bundle.main.url(forResource: "model", withExtension: "safetensors")!
     nonisolated static let wantedMatches = 30
 
+    private(set) var engine: EngineState
+    private(set) var compared = Compared.live
     private(set) var matches: [Photo] = []
-    /// The frame compared instead of the live ones, kept only in memory.
-    private(set) var held: CGImage?
-    private(set) var heldAt = Date.distantPast
-    @ObservationIgnored private(set) var newest: Camera.Frame?
-    /// The search allowed to change the matches; starting or dropping one cancels the last.
-    @ObservationIgnored private(set) var showing: Task<Void, Never>?
-    @ObservationIgnored private var isPacing = false
+    /// The one setting that narrows every kind of search.
+    private(set) var nearby = Nearby.off
     private(set) var indexedCount = 0
-    private(set) var failure: String?
-    private(set) var engine: SearchEngine?
+    /// The library by key, as the engine answers in keys.
     private var photos: [Key: Photo] = [:]
-    /// The one setting that narrows every kind of search; changing it drops results for the old area.
-    private(set) var nearby = Nearby.off {
-        didSet {
-            guard nearby.area != oldValue.area else { return }
-            showing?.cancel()
-            if let held { show(held) }
-        }
-    }
-    /// The phone's last position, kept only in memory while nearby photos are wanted.
-    @ObservationIgnored private var location: CLLocation?
+    private var question: Question { Question(compared: compared, photos: nearby.photos) }
 
-    init(engine: SearchEngine? = nil) { self.engine = engine }
+    init(engine: EngineState = .opening) { self.engine = engine }
 
     /// Loads the model and the stored index.
     func open() async {
@@ -211,84 +284,96 @@ final class SearchModel {
                 var values = URLResourceValues()
                 values.isExcludedFromBackup = true
                 try directory.setResourceValues(values)
-                return engine
+                return .ready(engine)
             }.value
         }
-        catch { failure = "\(error)" }
+        catch { engine = .failed("\(error)", retried: nil) }
     }
 
-    /// Embeds the photos the index lacks, so an interrupted run resumes where it stopped.
-    func index(_ library: [Photo]) async {
-        guard let engine else { return }
-        // Hiding the app cancels this task, and without the assertion iOS suspends it before the save.
-        let assertion = UIApplication.shared.beginBackgroundTask()
-        defer { UIApplication.shared.endBackgroundTask(assertion) }
-        photos = Dictionary(library.map { ($0.key, $0) }) { first, _ in first }
-        if let location { look(around: location) }
-        do {
-            var missing: [Photo] = []
-            for photo in library where try await !engine.contains(photo) { missing.append(photo) }
-            indexedCount = library.count - missing.count
-            guard !missing.isEmpty else { return }
-
-            var unsavedCount = 0
-            while !missing.isEmpty, !Task.isCancelled {
-                var batch: [(key: Key, image: CGImage)] = []
-                for photo in missing.prefix(8) {
-                    if let image = await PhotoLibrary.image(of: photo, side: 768) { batch.append((photo.key, image)) }
-                }
-                missing.removeFirst(min(8, missing.count))
-                if !batch.isEmpty { try await engine.insert(batch) }
-                indexedCount += batch.count
-                unsavedCount += batch.count
-                if unsavedCount >= 512 {
-                    try await engine.save()
-                    unsavedCount = 0
-                }
-                if ProcessInfo.processInfo.isStrained { try? await Task.sleep(for: .seconds(2)) }
+    /// The engine once it has opened, or nil if it can't.
+    func openedEngine() async -> SearchEngine? {
+        for await state in Observations({ self.engine }) {
+            switch state {
+            case .opening: continue
+            case .ready(let engine): return engine
+            case .failed(_, let retried): return retried
             }
-            try await engine.save()
         }
-        catch { failure = "\(error)" }
+        return nil
     }
 
-    /// Searches by the newest frame, one at a time, but keeps reading frames so the live view never freezes.
+    /// Keeps the index up to date with the library until cancelled.
+    func index(_ library: PhotoLibrary) async {
+        for await listed in Observations({ library.photos }) {
+            photos = Dictionary(listed.map { ($0.key, $0) }) { first, _ in first }
+            if let position = nearby.position { look(around: position) }
+            // Hiding the app cancels this task, and without the assertion iOS suspends it before the save.
+            let assertion = UIApplication.shared.beginBackgroundTask()
+            defer { UIApplication.shared.endBackgroundTask(assertion) }
+            await ask { engine in
+                var indexing = try await Indexing(listed, with: engine)
+                indexedCount = indexing.indexedCount
+                // A changed library ends the pass early, and the next one starts from the new list.
+                do {
+                    while !indexing.missing.isEmpty, !Task.isCancelled, library.photos == listed {
+                        try await indexing.embedBatch()
+                        indexedCount = indexing.indexedCount
+                        if ProcessInfo.processInfo.isStrained { try? await Task.sleep(for: .seconds(2)) }
+                    }
+                }
+                catch {
+                    try? await indexing.save()
+                    throw error
+                }
+                try await indexing.save()
+            }
+        }
+    }
+
+    /// Searches by the newest frame, or once by a held one, until the frames end.
     func follow(_ frames: AsyncStream<Camera.Frame>) async {
+        var asked: Question?
+        var nextSearch = ContinuousClock.now
         for await frame in frames {
-            newest = frame
-            guard held == nil, !isPacing, let image = frame.image else { continue }
-            isPacing = true
-            let search = show(image)
-            Task {
-                // Three searches a second look live, and more would only heat the phone.
-                try? await Task.sleep(for: ProcessInfo.processInfo.isStrained ? .seconds(2) : .milliseconds(333))
-                await search.value
-                isPacing = false
-            }
+            let question = question
+            let image =
+                switch compared {
+                case .live: ContinuousClock.now < nextSearch ? nil : frame.image
+                case .held(let exposure): question == asked ? nil : exposure.image
+                }
+            guard let image else { continue }
+            asked = question
+            // Three searches a second look live, and more would only heat the phone.
+            nextSearch = .now + (ProcessInfo.processInfo.isStrained ? .seconds(2) : .milliseconds(333))
+            let photos = await closest { try await $0.search(image, among: $1) }
+            guard let photos, question == self.question, !Task.isCancelled else { continue }
+            matches = photos
         }
-        newest = nil
-        if held == nil { showing?.cancel() }
     }
 
-    /// Keeps the newest frame and compares only that one until it is released.
-    func hold() {
-        guard let image = newest?.image else { return }
-        held = image
-        heldAt = .now
-        show(image)
+    /// The photos closest to a subject, unless the search is cancelled for a newer one.
+    func photos(like subject: Subject) async throws -> [Photo] {
+        let photos: [Photo]?
+        switch subject {
+        case .phrase(let phrase):
+            // Typing on cancels this wait, so only a pause starts a search.
+            try await Task.sleep(for: .milliseconds(100))
+            photos = await closest { try await $0.search(phrase, among: $1) }
+        case .similar(let photo):
+            guard let image = await photo.image(.searched) else { return [] }
+            photos = await closest { try await $0.search(image, among: $1) }
+        }
+        try Task.checkCancellation()
+        return photos ?? []
     }
 
-    /// Drops the held frame and returns to live matching.
-    func release() {
-        held = nil
-        showing?.cancel()
-    }
+    /// Compares one exposure instead of the live view until it is released.
+    func hold(_ exposure: Exposure) { compared = .held(exposure) }
+
+    func release() { compared = .live }
 
     /// Switches between all photos and those taken nearby.
-    func toggleNearby() {
-        nearby = nearby == .off ? .locating : .off
-        location = nil
-    }
+    func toggleNearby() { nearby = nearby == .off ? .locating(nil) : .off }
 
     /// Follows the phone while nearby photos are wanted, asking for permission the first time.
     func followLocation() async {
@@ -304,43 +389,32 @@ final class SearchModel {
                 }
             }
         }
-        catch { if !Task.isCancelled { toggleNearby() } }
+        catch { if !Task.isCancelled { nearby = .off } }
     }
 
     /// Narrows every search to the photos taken around a position.
-    func look(around location: CLLocation) {
-        self.location = location
+    func look(around position: CLLocation) {
         // Before the library is read, every place would seem to have no photos.
-        guard !photos.isEmpty else { return }
-        nearby = .inside(Area(around: location, among: photos.values))
-    }
-
-    /// The photos closest to a phrase.
-    func photos(like phrase: String) async -> [Photo] { await closest { try await $0.search(phrase, among: $1) } ?? [] }
-
-    /// The photos closest to a picture.
-    func photos(like image: CGImage) async -> [Photo] { await closest { try await $0.search(image, among: $1) } ?? [] }
-
-    @discardableResult private func show(_ image: CGImage) -> Task<Void, Never> {
-        showing?.cancel()
-        let task = Task {
-            guard let photos = await closest({ try await $0.search(image, among: $1) }), !Task.isCancelled else {
-                return
-            }
-            matches = photos
-        }
-        showing = task
-        return task
+        nearby = photos.isEmpty ? .locating(position) : .inside(Area(around: position, among: photos.values))
     }
 
     private func closest(_ search: (SearchEngine, Set<Key>?) async throws -> [Key]) async -> [Photo]? {
-        guard let engine else { return nil }
-        do {
-            let keys = try await search(engine, nearby.area?.photos)
+        await ask { engine in
+            let keys = try await search(engine, nearby.photos)
             return Array(keys.lazy.compactMap { self.photos[$0] }.prefix(Self.wantedMatches))
         }
+    }
+
+    /// The engine's answer, or nil when it can't open or fails.
+    private func ask<Answer>(_ question: (SearchEngine) async throws -> Answer) async -> Answer? {
+        guard let engine = await openedEngine() else { return nil }
+        do {
+            let answer = try await question(engine)
+            if case .failed = self.engine { self.engine = .ready(engine) }
+            return answer
+        }
         catch {
-            failure = "\(error)"
+            self.engine = .failed("\(error)", retried: engine)
             return nil
         }
     }

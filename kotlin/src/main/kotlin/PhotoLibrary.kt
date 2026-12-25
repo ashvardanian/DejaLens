@@ -27,7 +27,6 @@ import android.content.Context
 import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.database.ContentObserver
 import android.graphics.Bitmap
-import android.net.Uri
 import android.provider.MediaStore.Images.Media
 import android.util.LruCache
 import android.util.Size
@@ -49,8 +48,17 @@ data class Photo(val id: Long, val edited: Long) {
         .let { UUID(it.getLong(), it.getLong()) }
 }
 
+/** What a picture is read for, and the side in pixels it needs. */
+enum class PictureSize(val side: Int) {
+    Thumbnail(384),
+
+    /** Large enough that a region, two thirds of the side, still fills the 384 pixels an engine compares. */
+    Searched(768),
+    Large(1536),
+}
+
 /** Lists the photos the app may read, newest first, and follows their changes. */
-class PhotoLibrary(private val context: Context) {
+open class PhotoLibrary(private val context: Context) {
     enum class Access { Denied, Limited, Full }
 
     var access by mutableStateOf(readAccess())
@@ -87,15 +95,16 @@ class PhotoLibrary(private val context: Context) {
     /** Reads the missing thumbnails, so photos never appear in the grid as blank squares. */
     suspend fun loadThumbnails(photos: List<Photo>) = coroutineScope {
         for (photo in photos) {
-            if (thumbnail(photo) == null) launch { image(photo, THUMBNAIL_SIDE)?.let { thumbnails.put(photo, it) } }
+            if (thumbnail(photo) != null) continue
+            launch { image(photo, PictureSize.Thumbnail)?.let { thumbnails.put(photo, it) } }
         }
     }
 
     /** Reads a photo upright and scaled down, or nothing once it is gone or no longer shared. */
-    suspend fun image(photo: Photo, side: Int): Bitmap? = withContext(Dispatchers.IO) {
+    open suspend fun image(photo: Photo, size: PictureSize): Bitmap? = withContext(Dispatchers.IO) {
         val location = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, photo.id)
         try {
-            context.contentResolver.loadThumbnail(location, Size(side, side), null)
+            context.contentResolver.loadThumbnail(location, Size(size.side, size.side), null)
         } catch (_: IOException) {
             null
         } catch (_: SecurityException) {
@@ -111,26 +120,18 @@ class PhotoLibrary(private val context: Context) {
 
     private fun fetch(): List<Photo> {
         val columns = arrayOf(Media._ID, Media.DATE_MODIFIED, Media.DATE_TAKEN)
-        val dated = mutableListOf<Pair<Long, Photo>>()
+        val taken = mutableMapOf<Photo, Long>()
         context.contentResolver.query(Media.EXTERNAL_CONTENT_URI, columns, null, null, null)?.use { rows ->
             while (rows.moveToNext()) {
                 val photo = Photo(id = rows.getLong(0), edited = rows.getLong(1))
                 // Screenshots and downloads often lack the date they were taken, which is in milliseconds.
-                val taken = if (rows.isNull(2)) photo.edited * 1000 else rows.getLong(2)
-                dated += taken to photo
+                taken[photo] = if (rows.isNull(2)) photo.edited * 1000 else rows.getLong(2)
             }
         }
-        return dated.sortedByDescending { it.first }.map { it.second }
+        return taken.keys.sortedByDescending { taken[it] }
     }
 
     companion object {
-        /** The side in pixels of the pictures in the grid. */
-        const val THUMBNAIL_SIDE = 384
-
-        /** The side in pixels of the pictures handed to the search. */
-        const val SEARCHED_SIDE = 768
-
-        /** The side in pixels of the picture shown alone. */
-        const val LARGE_SIDE = 1536
+        val Permissions = arrayOf(READ_MEDIA_IMAGES, READ_MEDIA_VISUAL_USER_SELECTED)
     }
 }
