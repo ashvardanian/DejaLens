@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background>
+        <color android:color="#304EDC" />
+    </background>
+    <!-- Launchers mask away a sixth of every edge. -->
+    <foreground>
+        <inset
+            android:drawable="@drawable/lens"
+            android:inset="16.7%" />
+    </foreground>
+    <monochrome android:drawable="@drawable/lens_outline" />
+</adaptive-icon>

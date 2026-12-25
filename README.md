@@ -27,25 +27,28 @@ DejaLens
 │   ├── Nearby.swift         which photos were taken around you
 │   ├── SearchModel.swift    comparing what you see with what you saved
 │   └── Test.swift           checking all of that
+├── kotlin                   the same app for Android
 ├── engines                  building the libraries below for iPhone
 └── DejaLens.xcodeproj       opening it all in Xcode
 ```
 
 ## Under the Hood
 
-The app is native Swift and SwiftUI for iPhone and iPad, using Apple's own camera and photo library.
+The iPhone and iPad app is native Swift and SwiftUI, using Apple's own camera and photo library.
+The [Android app](kotlin/README.md) is native Kotlin and Jetpack Compose, with the same screens.
 Three libraries do the remembering:
 
 - [UForm](https://github.com/unum-cloud/UForm), in C++, turns photos, frames and phrases into comparable vectors.
 - [USearch](https://github.com/unum-cloud/USearch), in C++, finds each photo by its best-matching part.
 - [NumKong](https://github.com/ashvardanian/NumKong), in C and C++, does the arithmetic behind each comparison.
 
-The headings are set in [Poppins](https://github.com/itfoundry/Poppins), under the SIL Open Font License in `swift/poppins-license.txt`.
+The headings are set in [Poppins](https://github.com/itfoundry/Poppins), under the SIL Open Font License, which ships with each app.
 The icons are Google's [Material Symbols](https://github.com/google/material-design-icons), under the Apache License 2.0.
 
 ## Running It
 
-You need Xcode 27, CMake 4.3 or newer, Ninja, and an iPhone, iPad or simulator with iOS 26.
+For Android, follow [its own page](kotlin/README.md).
+For iPhone, you need Xcode 27, CMake 4.3 or newer, Ninja, and an iPhone, iPad or simulator with iOS 26.
 Build the libraries once for a device, the simulator, or both:
 
 ```sh
@@ -73,6 +76,7 @@ git config core.hooksPath .githooks
 
 ## Known Limits
 
+- The Android app shows the camera, held frames and your photos, but can't match them yet.
 - An untrained model runs, but its matches mean nothing.
 - The camera has not been tried on a real iPhone yet.
 - Photos taken nearby can be told apart, but no button asks for them yet.

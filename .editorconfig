@@ -15,3 +15,9 @@ indent_size = 2
 
 [*.md]
 max_line_length = off
+
+# The platform first, then third parties, then our own package, with a blank line between each.
+[*.{kt,kts}]
+ktlint_code_style = intellij_idea
+ij_kotlin_imports_layout = java.**, javax.**, kotlin.**, |, *, |, com.ashvardanian.dejalens.**
+ktlint_function_naming_ignore_when_annotated_with = Composable
