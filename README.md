@@ -60,6 +60,12 @@ build_release/test/uform_tiny_checkpoint path/to/DejaLens/model.safetensors
 
 Then open `DejaLens.xcodeproj`, choose your own team and bundle identifier under Signing & Capabilities, and run the app.
 
+If you plan to commit, let Git check the formatting and the message first:
+
+```sh
+git config core.hooksPath .githooks
+```
+
 ## Known Limits
 
 - An untrained model runs, but its matches mean nothing.
