@@ -179,6 +179,7 @@ final class SearchModel {
     private(set) var matches: [Photo] = []
     /// The frame compared instead of the live ones, kept only in memory.
     private(set) var held: CGImage?
+    private(set) var heldAt = Date.distantPast
     @ObservationIgnored private(set) var newest: Camera.Frame?
     /// The search allowed to change the matches; starting or dropping one cancels the last.
     @ObservationIgnored private(set) var showing: Task<Void, Never>?
@@ -273,6 +274,7 @@ final class SearchModel {
     func hold() {
         guard let image = newest?.image else { return }
         held = image
+        heldAt = .now
         show(image)
     }
 

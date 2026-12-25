@@ -4,237 +4,234 @@
 
 import SwiftUI
 
-/// What the grid of photos is compared with.
-private enum Subject: Equatable {
-    case camera, phrase, photo(Photo)
-}
-
 struct ContentView: View {
     @Environment(SearchModel.self) private var searchModel
     @Environment(PhotoLibrary.self) private var library
     @Environment(\.scenePhase) private var scenePhase
-    @State private var subject = Subject.camera
-    @State private var phrase = ""
-    @State private var found: [Photo] = []
+    @State private var isSearching = false
+    @State private var similar: Photo?
     @State private var shown: Photo?
-
-    /// Changes restart the work, and hiding the app stops it.
-    private struct Work<Input: Equatable>: Equatable {
-        let input: Input
-        let isReady: Bool
-    }
 
     private var isReady: Bool { searchModel.engine != nil && scenePhase == .active }
 
-    private var photos: [Photo] {
-        switch subject {
-        case .camera: searchModel.matches
-        case .phrase: phrase.isEmpty ? library.photos : found
-        case .photo: found
-        }
-    }
-
     var body: some View {
-        NavigationStack {
-            GeometryReader { screen in
-                let (width, height) = (screen.size.width, screen.size.height)
-                let isWide = subject != .phrase && width > height
-                let side = min(width, height, max(width, height) * 0.6)
-                let layout = isWide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-                layout {
-                    subjectView(side: side)
-                    photosView
+        ZStack {
+            Color.midnight.ignoresSafeArea()
+            if isSearching {
+                SearchView(similar: similar, isReady: isReady, shown: $shown) {
+                    withAnimation(.easeOut(duration: 0.215)) { isSearching = false }
                 }
             }
-            .ignoresSafeArea(.keyboard)
-            .safeAreaInset(edge: .bottom) {
-                if searchModel.failure == nil, searchModel.indexedCount < library.photos.count {
-                    Text("Indexed \(searchModel.indexedCount) of \(library.photos.count) photos")
-                        .font(.footnote.monospacedDigit())
-                        .padding(8)
-                        .background(.regularMaterial, in: .capsule)
+            else {
+                LiveView(isRunning: isReady && shown == nil, shown: $shown) {
+                    similar = nil
+                    withAnimation(.easeOut(duration: 0.215)) { isSearching = true }
                 }
             }
-            .toolbar { toolbar }
         }
+        .ignoresSafeArea(.keyboard)
         .fullScreenCover(item: $shown) { photo in
-            LargePhotoView(photo: photo) { subject = .photo(photo) }
+            LargePhotoView(photo: photo) {
+                similar = photo
+                isSearching = true
+            }
         }
+        .foregroundStyle(.white)
+        .tint(.marigold)
+        .preferredColorScheme(.dark)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .task { await searchModel.open() }
         .task { await library.open() }
         .task(id: Work(input: library.photos, isReady: isReady), priority: .utility) {
             if isReady { await searchModel.index(library.photos) }
         }
     }
+}
 
-    @ViewBuilder private func subjectView(side: CGFloat) -> some View {
-        switch subject {
-        case .camera:
-            CameraView(side: side, isRunning: isReady && shown == nil)
-        case .phrase:
-            TextField("Search with a phrase", text: $phrase)
-                .multilineTextAlignment(.center)
-                .padding()
-                .task(id: Work(input: phrase, isReady: isReady)) {
-                    try? await Task.sleep(for: .milliseconds(100))
-                    guard isReady, !phrase.isEmpty, !Task.isCancelled else { return }
-                    let photos = await searchModel.photos(like: phrase)
-                    if !Task.isCancelled { found = photos }
-                }
-        case .photo(let photo):
-            PhotoView(photo: photo, side: 768)
-                .frame(width: side, height: side)
-                .task(id: Work(input: photo, isReady: isReady)) {
-                    guard isReady, let image = await PhotoLibrary.image(of: photo, side: 768) else { return }
-                    let photos = await searchModel.photos(like: image)
-                    if !Task.isCancelled { found = photos }
-                }
-        }
+/// Changes restart the work, and hiding the app stops it.
+struct Work<Input: Equatable>: Equatable {
+    let input: Input
+    let isReady: Bool
+}
+
+extension Color {
+    static let midnight = Color(red: 12 / 255, green: 19 / 255, blue: 37 / 255)
+    static let cobalt = Color(red: 48 / 255, green: 78 / 255, blue: 220 / 255)
+    static let marigold = Color(red: 1, green: 196 / 255, blue: 67 / 255)
+    static let ivory = Color(red: 1, green: 251 / 255, blue: 240 / 255)
+}
+
+/// The system font at a size between the standard text styles, still following Dynamic Type.
+private struct ScaledSystemFont: ViewModifier {
+    @ScaledMetric var size: CGFloat
+    let weight: Font.Weight
+
+    func body(content: Content) -> some View { content.font(.system(size: size, weight: weight)) }
+}
+
+extension View {
+    func systemFont(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> some View {
+        modifier(ScaledSystemFont(size: size, weight: weight))
     }
+}
 
-    @ViewBuilder private var photosView: some View {
+/// Ararat in cobalt, stretched with the width it is drawn for on a phone 402 points wide.
+struct AraratView: View {
+    let frame: CGRect
+    let opacity: Double
+
+    var body: some View {
+        GeometryReader { area in
+            let stretch = area.size.width / 402
+            Color.cobalt
+                .overlay(alignment: .topLeading) {
+                    Image("ararat")
+                        .resizable()
+                        .frame(width: frame.width * stretch, height: frame.height)
+                        .offset(x: frame.minX * stretch, y: frame.minY)
+                        .opacity(opacity)
+                        .blendMode(.luminosity)
+                }
+                .clipped()
+                .compositingGroup()
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The matching photos, or the reason there are none.
+struct MatchesView: View {
+    let photos: [Photo]
+    /// The narrowest tile and its exact height.
+    let tile: CGSize
+    let rowSpacing: CGFloat
+    @Binding var shown: Photo?
+    @Environment(SearchModel.self) private var searchModel
+    @Environment(PhotoLibrary.self) private var library
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         if let failure = searchModel.failure {
-            ContentUnavailableView(
-                "Search is unavailable",
-                systemImage: "exclamationmark.triangle",
-                description: Text(failure)
-            )
+            notice("Search is unavailable. \(failure)")
         }
         else if library.access == .denied || library.access == .restricted {
-            ContentUnavailableView {
-                Label("No access to photos", systemImage: "photo.badge.exclamationmark")
-            } description: {
-                Text("Allow access in Settings to search your photos. They never leave this phone.")
-            } actions: {
+            notice("Allow access in Settings to search your photos. They never leave this phone.") {
                 Link("Open Settings", destination: URL(string: UIApplication.openSettingsURLString)!)
             }
         }
+        else if library.access != .notDetermined, library.photos.isEmpty {
+            notice("There are no photos to search yet.") { choosePhotos }
+        }
         else {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 0)], spacing: 0) {
+                let columns = [GridItem(.adaptive(minimum: tile.width), spacing: 6)]
+                LazyVGrid(columns: columns, spacing: rowSpacing) {
                     ForEach(photos) { photo in
                         Button {
                             shown = photo
                         } label: {
-                            PhotoView(photo: photo, side: 384).aspectRatio(1, contentMode: .fit)
+                            PhotoView(photo: photo, side: 384).frame(height: tile.height)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Photo")
                     }
                 }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.34), value: photos)
+                choosePhotos
             }
+            .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.immediately)
+            .padding(.horizontal, 14)
         }
     }
 
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+    @ViewBuilder private var choosePhotos: some View {
         if library.access == .limited {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Choose Photos", systemImage: "photo.badge.plus") { library.chooseAccessiblePhotos() }
-            }
+            Button("Choose more photos") { library.chooseAccessiblePhotos() }
         }
-        ToolbarItem(placement: .topBarTrailing) {
-            if subject == .camera {
-                Button("Search with a phrase", systemImage: "magnifyingglass") { subject = .phrase }
+    }
+
+    private func notice(_ text: LocalizedStringKey, @ViewBuilder action: () -> some View = { EmptyView() }) -> some View
+    {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(text)
+                action().foregroundStyle(Color.marigold)
             }
-            else {
-                Button("Return to the camera", systemImage: "viewfinder") { subject = .camera }
-            }
+            .systemFont(17, .regular)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
         }
     }
 }
 
-/// The live view with the held frame over it, or the reason there is none.
-private struct CameraView: View {
-    let side: CGFloat
-    let isRunning: Bool
+/// The round button between its metering ticks, under the progress of indexing.
+struct ShutterRow: View {
+    let title: LocalizedStringKey
+    /// The badge that tells a held frame from the live ones.
+    var symbol: String?
+    var color = Color.marigold
+    let action: () -> Void
     @Environment(SearchModel.self) private var searchModel
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var camera: Camera?
-    @State private var failure: String?
-
-    private var animation: Animation { reduceMotion ? .easeInOut : .spring(duration: 0.5) }
+    @Environment(PhotoLibrary.self) private var library
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Color.black
-            // The system stores a picture of a hidden app on disk, so nothing the camera saw may be in it.
-            if scenePhase == .active {
-                if let camera {
-                    CameraPreview(camera: camera)
-                    controls
+        VStack(spacing: 0) {
+            ZStack {
+                if searchModel.failure == nil, searchModel.indexedCount < library.photos.count {
+                    Text("Indexed \(searchModel.indexedCount) of \(library.photos.count) photos")
+                        .font(.caption.monospacedDigit())
                 }
-                if let failure {
-                    Text(failure)
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .padding()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Color.clear.frame(height: 22)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Button(action: action) {
+                VStack(spacing: 8) {
+                    shutter
+                    Text(title).systemFont(14, .medium)
                 }
-            }
-        }
-        .frame(width: side, height: side)
-        .clipped()
-        .task(id: isRunning) {
-            guard isRunning else { return }
-            do {
-                if camera == nil { camera = try await Camera.open() }
-                if let camera { await searchModel.follow(camera.frames()) }
-            }
-            catch { failure = error.localizedDescription }
-        }
-    }
-
-    @ViewBuilder private var controls: some View {
-        if let held = searchModel.held {
-            Button {
-                withAnimation(animation) { searchModel.release() }
-            } label: {
-                Color.clear.overlay { Image(decorative: held, scale: 1).resizable().scaledToFill() }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Return to live view")
-            .transition(HeldFrameTransition(side: side, reduceMotion: reduceMotion))
-            .id(ObjectIdentifier(held))
-            // A view being removed otherwise sinks behind the live view.
-            .zIndex(1)
+            .background(alignment: .top) { ticks.frame(height: 90) }
+            .padding(.bottom, 7)
         }
-        Button {
-            withAnimation(animation) { searchModel.hold() }
-        } label: {
-            Image(systemName: "pin.fill")
-                .font(.title2)
-                .frame(width: HeldFrameTransition.bubble, height: HeldFrameTransition.bubble)
-                .contentShape(.circle)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
-        .accessibilityLabel("Hold this view")
-        .padding(HeldFrameTransition.margin)
-        .zIndex(2)
+        .frame(maxWidth: .infinity)
     }
-}
 
-/// Shrinks the held frame from the whole live view into a bubble beside the button, and later shrinks it away.
-private struct HeldFrameTransition: Transition {
-    static let bubble: CGFloat = 64
-    static let margin: CGFloat = 16
+    private var shutter: some View {
+        Circle()
+            .fill(color)
+            .padding(7)
+            .overlay {
+                Image("mark")
+                    .clipShape(.circle)
+                    .shadow(color: Color(red: 0.015, green: 0.023, blue: 0.115, opacity: 0.35), radius: 1.2, y: 2.3)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let symbol {
+                    Image(symbol)
+                        .font(.system(size: 14.5))
+                        .foregroundStyle(Color.midnight)
+                        .frame(width: 28, height: 28)
+                        .background(color, in: .circle)
+                        .padding(5)
+                }
+            }
+            .frame(width: 88, height: 88)
+    }
 
-    let side: CGFloat
-    let reduceMotion: Bool
-
-    func body(content: Content, phase: TransitionPhase) -> some View {
-        let isWhole = phase == .willAppear && !reduceMotion
-        let size = isWhole ? side : Self.bubble
-        content
-            .frame(width: size, height: size)
-            .clipShape(.rect(cornerRadius: isWhole ? 0 : size / 2))
-            .contentShape(.rect(cornerRadius: size / 2))
-            .scaleEffect(phase == .didDisappear && !reduceMotion ? 0.01 : 1)
-            .opacity(phase.isIdentity || isWhole ? 1 : 0)
-            .padding(.bottom, isWhole ? 0 : Self.margin)
-            .padding(.trailing, isWhole ? 0 : Self.bubble + 2 * Self.margin)
+    private var ticks: some View {
+        HStack(spacing: 7.8) {
+            ForEach(-12 ..< 12) { index in
+                let step = index < 0 ? -index - 1 : index
+                Rectangle()
+                    .fill(step == 0 ? Color.marigold.opacity(0.95) : .white.opacity(0.35))
+                    .frame(width: 1.2, height: step.isMultiple(of: 4) ? 14 : 6)
+                    .padding(.leading, index == 0 ? 128 : 0)
+            }
+        }
+        .fixedSize()
+        .accessibilityHidden(true)
     }
 }
 
@@ -245,24 +242,53 @@ private struct LargePhotoView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            CloseButton { dismiss() }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, 15)
             PhotoView(photo: photo, side: 1536, contentMode: .fit)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Close", systemImage: "xmark") { dismiss() }
-                    }
-                    ToolbarItem(placement: .bottomBar) {
-                        Button("Find Similar Photos") {
-                            findSimilar()
-                            dismiss()
-                        }
-                    }
-                }
+                .accessibilityElement()
+                .accessibilityLabel("Photo")
+            SearchButton(title: "Find similar") {
+                findSimilar()
+                dismiss()
+            }
         }
+        .foregroundStyle(.white)
+        .background(Color.midnight)
     }
 }
 
-private struct PhotoView: View {
+struct CloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image("close").font(.system(size: 23)).frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close")
+    }
+}
+
+struct SearchButton: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image("search").systemFont(18.5, .regular).frame(minWidth: 22)
+                Text(title).systemFont(17)
+            }
+            .frame(minHeight: 52)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct PhotoView: View {
     let photo: Photo
     let side: CGFloat
     var contentMode = ContentMode.fill

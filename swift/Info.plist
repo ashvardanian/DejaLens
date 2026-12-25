@@ -4,5 +4,9 @@
 <dict>
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
 	<true/>
+	<key>UIAppFonts</key>
+	<array>
+		<string>poppins.woff2</string>
+	</array>
 </dict>
 </plist>

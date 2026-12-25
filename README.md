@@ -4,7 +4,7 @@
 
 __DéjàLens__ is a camera that finds photos you already have.
 Point your phone at something, and it shows the pictures in your library that look like it: the same street years ago, or the same mug in another kitchen.
-Hold a view with one tap, and its matches stay on the screen while you move the phone.
+Hold a view with one tap, and its matches stay on the screen while you move the phone, until a double tap clears it.
 
 ## Design Goals
 
@@ -19,7 +19,9 @@ Hold a view with one tap, and its matches stay on the screen while you move the 
 DejaLens
 ├── swift
 │   ├── App.swift            starting the app
-│   ├── ContentView.swift    what you see
+│   ├── ContentView.swift    switching between the screens, and what they share
+│   ├── LiveView.swift       the camera or a held frame, above its matches
+│   ├── SearchView.swift     the photos closest to a phrase or another photo
 │   ├── Camera.swift         the newest frame, kept only in memory
 │   ├── PhotoLibrary.swift   your photos and their changes
 │   ├── Nearby.swift         which photos were taken around you
@@ -37,6 +39,9 @@ Three libraries do the remembering:
 - [UForm](https://github.com/unum-cloud/UForm), in C++, turns photos, frames and phrases into comparable vectors.
 - [USearch](https://github.com/unum-cloud/USearch), in C++, finds each photo by its best-matching part.
 - [NumKong](https://github.com/ashvardanian/NumKong), in C and C++, does the arithmetic behind each comparison.
+
+The headings are set in [Poppins](https://github.com/itfoundry/Poppins), under the SIL Open Font License in `swift/poppins-license.txt`.
+The icons are Google's [Material Symbols](https://github.com/google/material-design-icons), under the Apache License 2.0.
 
 ## Running It
 

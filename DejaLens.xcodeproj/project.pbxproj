@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A1D0C0B42F00000000000001 /* poppins-license.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1D0C0B42F00000000000002 /* poppins-license.txt */; };
+		A1D0C0B32F00000000000001 /* poppins.woff2 in Resources */ = {isa = PBXBuildFile; fileRef = A1D0C0B32F00000000000002 /* poppins.woff2 */; };
+		A1D0C0B22F00000000000001 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0B22F00000000000002 /* SearchView.swift */; };
+		A1D0C0B12F00000000000001 /* LiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0B12F00000000000002 /* LiveView.swift */; };
 		A1D0C0032F00000000000001 /* Engines in Frameworks */ = {isa = PBXBuildFile; productRef = A1D0C0022F00000000000001 /* Engines */; };
 		A1D0C0042F00000000000001 /* Camera.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0052F00000000000001 /* Camera.swift */; };
 		A1D0C0062F00000000000001 /* PhotoLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0072F00000000000001 /* PhotoLibrary.swift */; };
@@ -31,6 +35,10 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		A1D0C0B42F00000000000002 /* poppins-license.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "poppins-license.txt"; sourceTree = "<group>"; };
+		A1D0C0B32F00000000000002 /* poppins.woff2 */ = {isa = PBXFileReference; lastKnownFileType = file; path = poppins.woff2; sourceTree = "<group>"; };
+		A1D0C0B22F00000000000002 /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
+		A1D0C0B12F00000000000002 /* LiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveView.swift; sourceTree = "<group>"; };
 		A1D0C0052F00000000000001 /* Camera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Camera.swift; sourceTree = "<group>"; };
 		A1D0C0072F00000000000001 /* PhotoLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibrary.swift; sourceTree = "<group>"; };
 		A1D0C0A92F00000000000001 /* Nearby.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Nearby.swift; sourceTree = "<group>"; };
@@ -82,6 +90,10 @@
 			children = (
 				46120B1C2BDFD962007746C2 /* Info.plist */,
 				A208E9DD2BCB3A20005F91B5 /* ContentView.swift */,
+				A1D0C0B42F00000000000002 /* poppins-license.txt */,
+				A1D0C0B32F00000000000002 /* poppins.woff2 */,
+				A1D0C0B22F00000000000002 /* SearchView.swift */,
+				A1D0C0B12F00000000000002 /* LiveView.swift */,
 				46B4675D2BD70804009D6420 /* SearchModel.swift */,
 				A1D0C0052F00000000000001 /* Camera.swift */,
 				A1D0C0072F00000000000001 /* PhotoLibrary.swift */,
@@ -193,6 +205,8 @@
 				A208E9E32BCB3A21005F91B5 /* Preview Assets.xcassets in Resources */,
 				A208E9E02BCB3A21005F91B5 /* Assets.xcassets in Resources */,
 				A1D0C0082F00000000000001 /* model.safetensors in Resources */,
+				A1D0C0B42F00000000000001 /* poppins-license.txt in Resources */,
+				A1D0C0B32F00000000000001 /* poppins.woff2 in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -204,6 +218,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A208E9DE2BCB3A20005F91B5 /* ContentView.swift in Sources */,
+				A1D0C0B22F00000000000001 /* SearchView.swift in Sources */,
+				A1D0C0B12F00000000000001 /* LiveView.swift in Sources */,
 				46B4675E2BD70804009D6420 /* SearchModel.swift in Sources */,
 				A1D0C0042F00000000000001 /* Camera.swift in Sources */,
 				A1D0C0062F00000000000001 /* PhotoLibrary.swift in Sources */,
